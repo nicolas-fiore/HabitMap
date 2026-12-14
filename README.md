@@ -2,6 +2,8 @@
 
 HabitMap is a small Windows desktop app for seeing where your time goes. It tracks the apps you choose, lets you time offline activities, and turns your activity into a day-by-day map.
 
+![HabitMap Today view in Grove theme](assets/screenshots/today-grove.png)
+
 ## Download and run
 
 You do **not** need Rust, an installer, or any extra files to use HabitMap.
@@ -26,6 +28,12 @@ The release is not code-signed, so Windows may show a SmartScreen warning (`More
 - Shows your time on a yearly map and in Insights.
 - Exports sessions as CSV or JSON to a location you choose.
 - Includes themes, accent colors (including the window title bar, logo frame, and scrollbars), and app renaming.
+
+### More views
+
+| Trackers & Activity Timer (Paper theme) | Insights & Patterns (Night theme) |
+| --- | --- |
+| ![Trackers and Activity Timer in Paper theme](assets/screenshots/trackers-paper.png) | ![Insights view in Night theme](assets/screenshots/insights-night.png) |
 
 HabitMap only tracks the apps you add. Tracking and activity history stay on your PC; there is no account or cloud sync. App data is stored at `%LOCALAPPDATA%\ActiveAppTracker\tracker.db`. The desktop window talks to a local service on your own PC (`127.0.0.1`); it is not a hosted service.
 
