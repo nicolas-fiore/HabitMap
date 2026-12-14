@@ -1,0 +1,45 @@
+name: Build and publish Windows release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build HabitMap
+        run: cargo build --locked --release
+
+      - name: Package portable app and checksums
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          Copy-Item target/release/habitmap.exe dist/HabitMap.exe
+          Copy-Item assets/static/HabitMap.ico dist/HabitMap.ico
+          Compress-Archive -Path dist/HabitMap.exe, dist/HabitMap.ico -DestinationPath dist/HabitMap-windows-x64.zip -Force
+          $checksums = Get-ChildItem dist -File | ForEach-Object {
+            "$( (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower() )  $($_.Name)"
+          }
+          $checksums | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: HabitMap ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist/HabitMap-windows-x64.zip
+            dist/HabitMap.exe
+            dist/HabitMap.ico
+            dist/SHA256SUMS.txt

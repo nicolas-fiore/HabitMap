@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Habitmap</title>
+  <link rel="icon" type="image/png" href="/static/favicon.png" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-layout">
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <img src="/static/favicon.png" alt="" class="logo-mark" />
+        <span class="brand-stack">
+          <span class="brand-name">Habit Map</span>
+        </span>
+      </div>
+
+      <nav class="sidebar-nav" aria-label="Sections">
+        <button class="nav-item active" data-tab="overview">
+          <span class="nav-dot"></span>
+          <span>Today</span>
+        </button>
+        <button class="nav-item" data-tab="insights">
+          <span class="nav-dot"></span>
+          <span>Insights</span>
+        </button>
+      </nav>
+
+      <section class="sidebar-tracker-shelf" aria-label="Tracked apps">
+        <div class="sidebar-shelf-label">YOUR TRACKERS</div>
+        <div id="sidebarTrackers" class="sidebar-tracker-list"></div>
+      </section>
+
+      <div class="sidebar-footer">
+        <div id="livePill" class="live-status status-starting">
+          <span class="pulse-dot"></span>
+          <span id="liveText" class="live-text">Starting...</span>
+        </div>
+
+        <div class="sidebar-controls">
+          <button id="pauseBtn" class="sb-btn">Pause</button>
+          <div class="settings-wrap">
+            <button id="settingsBtn" class="sb-btn" title="Appearance and tracking settings">Settings</button>
+            <div id="settingsPopover" class="popover hidden">
+              <div class="popover-title">Your little settings</div>
+              <label class="setting-control">Theme
+                <select id="themeSelect" class="clean-input"><option value="grove">Grove</option><option value="paper">Paper</option><option value="dusk">Dusk</option><option value="night">Night garden</option></select>
+              </label>
+              <label class="setting-control">Accent color
+                <input id="accentColor" type="color" value="#365c48" />
+              </label>
+              <div class="settings-export">
+                <div class="popover-title">Export activity</div>
+                <p class="popover-sub">Take your sessions with you.</p>
+                <label class="setting-control">Period
+                  <select id="exportRange" class="clean-input"><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="all">All history</option></select>
+                </label>
+                <label class="setting-control">Format
+                  <select id="exportFormat" class="clean-input"><option value="csv">CSV</option><option value="json">JSON</option></select>
+                </label>
+                <button id="exportActivityBtn" class="primary-btn export-button" type="button">Export file</button>
+                <span id="exportStatus" class="export-status" aria-live="polite"></span>
+              </div>
+              <div class="popover-title settings-subtitle">Idle cutoff</div>
+              <p class="popover-sub">Stop counting after no input for:</p>
+              <div class="idle-pills">
+                <button class="idle-chip" data-sec="15">15s</button>
+                <button class="idle-chip" data-sec="30">30s</button>
+                <button class="idle-chip active" data-sec="60">1m</button>
+                <button class="idle-chip" data-sec="120">2m</button>
+                <button class="idle-chip" data-sec="300">5m</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <div class="main-canvas">
+      <!-- TAB 1: TODAY -->
+      <main id="tab-overview" class="panel active">
+        <header class="view-header">
+          <div>
+            <h1>Today</h1>
+            <p id="selectedDayBanner" class="view-sub">Today</p>
+          </div>
+        </header>
+
+        <section class="metrics-bar">
+          <div class="metric">
+            <span class="metric-label">Active today</span>
+            <strong id="statTodayActive" class="metric-value">0s</strong>
+            <span id="statTodayFocused" class="metric-sub">0s focused</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Streak</span>
+            <strong id="statCurrentStreak" class="metric-value">0d</strong>
+            <span id="statLongestStreak" class="metric-sub">Best: 0d · 0 days</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Top app</span>
+            <strong id="statTopApp" class="metric-value">—</strong>
+            <span id="statTotalActive" class="metric-sub">Year: 0s</span>
+          </div>
+        </section>
+
+        <section class="section-block">
+          <div class="section-head">
+            <h2>Days on the map</h2>
+            <div id="heatmapAppChips" class="chip-bar"></div>
+          </div>
+
+          <div class="heatmap-scroll">
+            <div id="heatmapMonths" class="heatmap-months"></div>
+            <div class="heatmap-body">
+              <div class="heatmap-weekdays">
+                <span>M</span><span></span><span>W</span><span></span><span>F</span><span></span><span>S</span>
+              </div>
+              <div id="heatmapGrid" class="heatmap-grid"></div>
+            </div>
+          </div>
+
+          <div class="heatmap-foot">
+            <span class="foot-hint"></span>
+            <div class="legend">
+              <span>0m</span>
+              <span class="cell level-0"></span>
+              <span class="cell level-1"></span>
+              <span class="cell level-2"></span>
+              <span class="cell level-3"></span>
+              <span class="cell level-4"></span>
+              <span>3h+</span>
+            </div>
+          </div>
+        </section>
+
+        <div class="today-tools-divider"><span>AFTER THE MAP</span></div>
+        <section class="today-tools">
+          <section id="trackAppsSection" class="section-block tracker-picker-block">
+            <div class="section-head"><h2>Track an app</h2><span class="view-sub">Choose one that’s open</span></div>
+            <div class="tracker-picker-row">
+              <select id="runningAppSelect" class="clean-input"><option value="">Choose an open app…</option></select>
+              <button id="addSelectedApp" class="primary-btn" type="button">Add to map</button>
+              <button id="refreshRunningBtn" class="sb-btn" type="button" title="Refresh open apps">↻</button>
+            </div>
+            <div id="appTimerCard" class="activity-timer-card app-session-timer" role="status" hidden>
+              <div class="activity-timer-copy"><span id="appTimerKicker" class="timer-kicker">NOT IN FOCUS</span><strong id="appTimerLarge">00:00:00</strong><span id="appTimerName">App</span><span id="appTimerNote" class="timer-note">Today’s tracked time</span></div>
+            </div>
+            <div id="trackedAppsList" class="clean-list tracked-apps-strip"></div>
+            <details class="tab-rule-details">
+              <summary>Follow a specific browser tab</summary>
+              <form id="browserTabForm" class="clean-form tab-rule-form">
+                <select id="browserSelect" class="clean-input">
+                  <option value="msedge.exe">Microsoft Edge</option><option value="chrome.exe">Google Chrome</option><option value="firefox.exe">Firefox</option><option value="brave.exe">Brave</option><option value="vivaldi.exe">Vivaldi</option><option value="opera.exe">Opera</option><option value="opera_gx.exe">Opera GX</option><option value="arc.exe">Arc</option><option value="zen.exe">Zen Browser</option>
+                </select>
+                <input id="tabKeywordInput" type="text" class="clean-input" placeholder="Words in the tab title (e.g. book, course, GitHub)" required />
+                <button type="submit" class="primary-btn">Track this tab</button>
+              </form>
+            </details>
+          </section>
+          <section class="section-block manual-activity-block">
+            <div class="section-head"><div><h2>Track a book or an activity</h2></div><span id="manualTimerReadout" class="pill-meta">No session running</span></div>
+            <div id="activityTimerCard" class="activity-timer-card" hidden>
+              <div class="activity-timer-copy"><span class="timer-kicker">IN YOUR TIME</span><strong id="activityTimerLarge">00:00:00</strong><span id="activityTimerName">Reading</span></div>
+              <button id="toggleActivityPause" class="activity-pause-btn" type="button">Pause</button>
+              <button id="finishActivityButton" class="finish-activity-btn" type="button">Finish activity</button>
+            </div>
+            <div id="activityPresets" class="activity-presets" aria-label="Previously used activities" hidden></div>
+            <form id="manualActivityForm" class="clean-form">
+              <input id="manualActivityName" class="clean-input" maxlength="80" placeholder="Name your own activity…" required />
+              <button id="manualActivityButton" class="primary-btn" type="submit">Start activity</button>
+            </form>
+          </section>
+        </section>
+
+        <section class="section-block">
+          <div class="section-head">
+            <h2 id="breakdownTitle">Time by App</h2>
+            <div class="segmented-text">
+              <button id="scopeDayBtn" class="seg-link active">Selected day</button>
+              <button id="scope30dBtn" class="seg-link">30 days</button>
+            </div>
+          </div>
+          <div id="breakdownList" class="breakdown-list"></div>
+        </section>
+      </main>
+
+      <!-- TAB 2: INSIGHTS -->
+      <main id="tab-insights" class="panel">
+        <header class="view-header">
+          <div>
+            <h1>Insights</h1>
+            <p id="insightSummaryLine" class="view-sub">Patterns across your tracked time</p>
+          </div>
+          <div class="segmented-text">
+            <button class="seg-link insight-range active" data-days="7">7d</button>
+            <button class="seg-link insight-range" data-days="30">30d</button>
+            <button class="seg-link insight-range" data-days="90">90d</button>
+          </div>
+        </header>
+
+        <section class="section-block">
+          <div class="section-head">
+            <h2>Time of day</h2>
+            <span id="peakHourStamp" class="pill-meta">Peak: —</span>
+          </div>
+          <div id="hourlyChart" class="hourly-chart"></div>
+        </section>
+
+        <div class="two-col">
+          <section class="section-block">
+            <div class="section-head">
+              <h2>Day of week</h2>
+              <span id="peakWeekdayStamp" class="pill-meta">Best: —</span>
+            </div>
+            <div id="weekdayChart" class="weekday-chart"></div>
+          </section>
+
+          <section class="section-block">
+            <div class="section-head">
+              <h2>App share</h2>
+              <span id="focusRateStamp" class="pill-meta">0% active</span>
+            </div>
+            <div class="donut-wrap">
+              <svg id="appDonutSvg" viewBox="0 0 120 120" class="donut-svg" aria-hidden="true"></svg>
+              <div id="donutLegend" class="donut-legend"></div>
+            </div>
+          </section>
+        </div>
+        <section class="section-block insight-log-block">
+          <div class="section-head"><div><h2>Session log</h2><p id="sessionsDayBadge" class="view-sub">Today</p></div><div class="log-tools"><button id="clearDayBtn" class="quiet-danger-btn" title="Remove all logged time for this day">Clear day</button></div></div>
+          <div id="sessionsList" class="sessions-list"></div>
+        </section>
+      </main>
+
+      <!-- TAB 4: APPS -->
+      <main id="tab-apps" class="panel">
+        <header class="view-header">
+          <div>
+            <h1>Apps</h1>
+          </div>
+        </header>
+
+        <section class="section-block">
+          <div class="section-head">
+            <h2>Tracked</h2>
+          </div>
+          <div class="clean-list"></div>
+        </section>
+
+        <section class="section-block">
+          <div class="section-head">
+            <h2>On this computer</h2>
+            <div class="inline-tools">
+              <input id="runningSearchInput" type="search" class="clean-input" placeholder="Search open windows..." />
+              <button class="sb-btn">Refresh</button>
+            </div>
+          </div>
+
+          <div id="presetChips" class="preset-row"></div>
+          <div id="runningAppsList" class="window-grid"></div>
+
+          <div class="rule-forms">
+
+            <form id="manualAddForm" class="clean-form">
+              <input id="manualExeInput" type="text" class="clean-input" placeholder="Custom .exe (e.g. blender.exe)" required />
+              <input id="manualFilterInput" type="text" class="clean-input" placeholder="Optional tab match" />
+              <input id="manualNameInput" type="text" class="clean-input" placeholder="Label (optional)" />
+              <button type="submit" class="sb-btn">Add</button>
+            </form>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <div id="tooltip" class="tooltip hidden"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
+
