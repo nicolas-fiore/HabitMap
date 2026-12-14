@@ -1337,8 +1337,6 @@ h2 { font-size: 1.35rem; letter-spacing: -.04em; }
   max-height: 252px;
   overflow-y: auto;
   overflow-x: hidden;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(54, 92, 72, .46) transparent;
   scrollbar-gutter: stable;
 }
 #tab-apps .window-grid::-webkit-scrollbar { width: 7px; }
@@ -1568,7 +1566,7 @@ html[data-theme] .app-row { border:1px solid var(--hairline) !important; }
 html[data-theme] #trackedAppsList { border-color:var(--hairline) !important; }
 html[data-theme] .live-tag { border-radius:0 !important; border-bottom:1px solid var(--accent) !important; background:transparent !important; color:var(--accent) !important; padding:2px 3px !important; }
 html[data-theme] .app-session-timer { margin:12px 0 3px !important; }
-.settings-wrap .popover { position:fixed !important; inset:auto auto auto auto; z-index:1000; width:258px; max-width:calc(100vw - 24px); max-height:calc(100vh - 24px); overflow-y:auto; scrollbar-width:thin; scrollbar-color:var(--accent) transparent; }
+.settings-wrap .popover { position:fixed !important; inset:auto auto auto auto; z-index:1000; width:258px; max-width:calc(100vw - 24px); max-height:calc(100vh - 24px); overflow-y:auto; }
 .settings-wrap .popover::-webkit-scrollbar { width:7px; }
 .settings-wrap .popover::-webkit-scrollbar-thumb { background:var(--accent); border-radius:8px; }
 .settings-export { margin-top:15px; padding-top:13px; border-top:1px solid var(--hairline); }
@@ -1595,7 +1593,7 @@ html[data-theme] .cell.selected { outline:2px solid var(--accent) !important; ou
 html[data-theme] .tooltip { background:var(--accent) !important; color:var(--accent-ink) !important; border:1px solid color-mix(in srgb,var(--accent) 72%,var(--ink)) !important; }
 html[data-theme] .logo-mark { border-color:var(--accent) !important; }
 
-/* Keep native controls and scrollbars aligned with the active theme and accent. */
+/* Keep native controls, buttons, and scrollbars aligned with the active theme and accent. */
 html[data-theme] {
   color-scheme: light;
   --scrollbar-thumb: color-mix(in srgb, var(--accent) 44%, var(--muted));
@@ -1603,11 +1601,17 @@ html[data-theme] {
   --scrollbar-thumb-active: color-mix(in srgb, var(--accent) 82%, var(--ink));
 }
 html[data-theme="night"] { color-scheme: dark; }
-html[data-theme] .main-canvas { scrollbar-gutter: stable; }
-html[data-theme] * {
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
+html[data-theme] .sb-btn {
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--hairline);
 }
+html[data-theme] .sb-btn:hover {
+  background: var(--hover-bg);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+html[data-theme] .main-canvas { scrollbar-gutter: stable; }
 html[data-theme] *::-webkit-scrollbar { width: 9px; height: 9px; }
 html[data-theme] *::-webkit-scrollbar-track { background: transparent; margin-block: 3px; }
 html[data-theme] *::-webkit-scrollbar-thumb {
@@ -1628,7 +1632,6 @@ html[data-theme] *::-webkit-scrollbar-thumb:active {
 }
 html[data-theme] *::-webkit-scrollbar-corner { background: transparent; }
 html[data-theme] *::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
-html[data-theme] .settings-wrap .popover { scrollbar-color: var(--scrollbar-thumb) transparent; }
 html[data-theme] .settings-wrap .popover::-webkit-scrollbar { width: 8px; }
 html[data-theme] .settings-wrap .popover::-webkit-scrollbar-thumb {
   background: var(--scrollbar-thumb);
