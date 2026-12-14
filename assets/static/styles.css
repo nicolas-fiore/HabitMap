@@ -1593,3 +1593,51 @@ html[data-theme="night"] .sidebar {
 html[data-theme] .cell:hover { outline-color:var(--accent) !important; }
 html[data-theme] .cell.selected { outline:2px solid var(--accent) !important; outline-offset:2px !important; }
 html[data-theme] .tooltip { background:var(--accent) !important; color:var(--accent-ink) !important; border:1px solid color-mix(in srgb,var(--accent) 72%,var(--ink)) !important; }
+html[data-theme] .logo-mark { border-color:var(--accent) !important; }
+
+/* Keep native controls and scrollbars aligned with the active theme and accent. */
+html[data-theme] {
+  color-scheme: light;
+  --scrollbar-thumb: color-mix(in srgb, var(--accent) 44%, var(--muted));
+  --scrollbar-thumb-hover: var(--accent);
+  --scrollbar-thumb-active: color-mix(in srgb, var(--accent) 82%, var(--ink));
+}
+html[data-theme="night"] { color-scheme: dark; }
+html[data-theme] .main-canvas { scrollbar-gutter: stable; }
+html[data-theme] * {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+html[data-theme] *::-webkit-scrollbar { width: 9px; height: 9px; }
+html[data-theme] *::-webkit-scrollbar-track { background: transparent; margin-block: 3px; }
+html[data-theme] *::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  border-radius: 999px;
+}
+html[data-theme] *::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+html[data-theme] *::-webkit-scrollbar-thumb:active {
+  background: var(--scrollbar-thumb-active);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+html[data-theme] *::-webkit-scrollbar-corner { background: transparent; }
+html[data-theme] *::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+html[data-theme] .settings-wrap .popover { scrollbar-color: var(--scrollbar-thumb) transparent; }
+html[data-theme] .settings-wrap .popover::-webkit-scrollbar { width: 8px; }
+html[data-theme] .settings-wrap .popover::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  border-radius: 999px;
+}
+html[data-theme] .settings-wrap .popover::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}

@@ -182,22 +182,7 @@ async function addTrackedApp(exeName, displayName, titleFilter = "") {
       color,
     }),
   });
-  await document.getElementById("clearDayBtn").addEventListener("click", async () => {
-  await api(`/api/stats?day=${encodeURIComponent(state.selectedDay)}`, { method: "DELETE" });
-  await Promise.all([loadHeatmap(), loadBreakdownAndSessions()]);
-});
-
-document.querySelectorAll(".insight-range").forEach((btn) => {
-  btn.addEventListener("click", async () => {
-    state.insightsDays = Number(btn.dataset.days);
-    document.querySelectorAll(".insight-range").forEach((b) => {
-      b.classList.toggle("active", b === btn);
-    });
-    await loadInsights();
-  });
-});
-
-refreshAll();
+  await refreshAll();
 }
 
 async function loadTrackedApps() {
@@ -283,7 +268,12 @@ async function loadTrackedApps() {
   state.trackedApps.forEach((app) => {
     const key = app.rule_key || app.exe_name;
     const todaySec = state.todayByRule[key] || 0;
-    const isLiveNow = state.liveExe && state.liveExe === app.exe_name && app.enabled;
+    const isLiveNow = Boolean(
+      state.liveExe
+      && state.liveExe.toLowerCase() === app.exe_name.toLowerCase()
+      && (!state.live?.foreground_display_name || app.display_name === state.live.foreground_display_name)
+      && app.enabled
+    );
     const subtitle = app.title_filter
       ? `${app.exe_name} · "${app.title_filter}"`
       : app.exe_name;
@@ -503,6 +493,11 @@ async function loadBreakdownAndSessions() {
 
   const topToday = (todayB.items || [])[0];
   document.getElementById("statTopApp").textContent = topToday ? topToday.display_name : "—";
+  state.todayByRule = {};
+  for (const item of todayB.items || []) {
+    state.todayByRule[item.rule_key || item.exe_name] = item.active_seconds || 0;
+  }
+  paintAppSessionTimer(state.live);
 
   const bList = document.getElementById("breakdownList");
   const items = bData.items || [];
@@ -712,9 +707,21 @@ document.getElementById("pauseBtn").addEventListener("click", async () => {
 });
 
 const appearanceDefaults = { theme: "grove", accent: "#365c48" };
+let appearanceSyncTimer = null;
 function readAppearance() {
   try { return { ...appearanceDefaults, ...JSON.parse(localStorage.getItem("habitmap-appearance") || "{}") }; }
   catch { return { ...appearanceDefaults }; }
+}
+function syncAppearanceToHost(settings, immediate = false) {
+  clearTimeout(appearanceSyncTimer);
+  const send = () => {
+    api("/api/settings", {
+      method: "POST",
+      body: JSON.stringify({ theme: settings.theme, accent: settings.accent }),
+    }).catch(() => {});
+  };
+  if (immediate) send();
+  else appearanceSyncTimer = setTimeout(send, 50);
 }
 function applyAppearance(settings = readAppearance()) {
   const rgb = settings.accent.match(/^#([0-9a-f]{6})$/i)?.[1] || "365c48";
@@ -731,17 +738,21 @@ function applyAppearance(settings = readAppearance()) {
   document.getElementById("themeSelect").value = settings.theme;
   document.getElementById("accentColor").value = settings.accent;
 }
-function saveAppearance() {
+function saveAppearance(immediate = true) {
   const settings = {
     theme: document.getElementById("themeSelect").value,
     accent: document.getElementById("accentColor").value,
   };
   localStorage.setItem("habitmap-appearance", JSON.stringify(settings));
   applyAppearance(settings);
+  syncAppearanceToHost(settings, immediate);
 }
-applyAppearance();
-document.getElementById("themeSelect").addEventListener("change", saveAppearance);
-document.getElementById("accentColor").addEventListener("input", saveAppearance);
+const initialAppearance = readAppearance();
+applyAppearance(initialAppearance);
+syncAppearanceToHost(initialAppearance, true);
+document.getElementById("themeSelect").addEventListener("change", () => saveAppearance(true));
+document.getElementById("accentColor").addEventListener("input", () => saveAppearance(false));
+document.getElementById("accentColor").addEventListener("change", () => saveAppearance(true));
 const activityHistoryKey = "habitmap-manual-activities";
 function readActivityHistory() {
   let names = [];

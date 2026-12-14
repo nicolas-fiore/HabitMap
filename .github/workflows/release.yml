@@ -21,25 +21,25 @@ jobs:
       - name: Build HabitMap
         run: cargo build --locked --release
 
-      - name: Package portable app and checksums
+      - name: Package standalone executable
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path dist -Force | Out-Null
           Copy-Item target/release/habitmap.exe dist/HabitMap.exe
-          Copy-Item assets/static/HabitMap.ico dist/HabitMap.ico
-          Compress-Archive -Path dist/HabitMap.exe, dist/HabitMap.ico -DestinationPath dist/HabitMap-windows-x64.zip -Force
-          $checksums = Get-ChildItem dist -File | ForEach-Object {
-            "$( (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower() )  $($_.Name)"
-          }
-          $checksums | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+          $hash = (Get-FileHash dist/HabitMap.exe -Algorithm SHA256).Hash.ToLower()
+          @(
+            "### Download",
+            "",
+            "Click **HabitMap.exe** under **Assets** below and double-click it to run — no installer, ZIP extraction, or extra files needed.",
+            "",
+            "SHA-256 (`HabitMap.exe`): ``$hash``"
+          ) | Set-Content dist/release-notes.md -Encoding utf8
 
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
           name: HabitMap ${{ github.ref_name }}
+          body_path: dist/release-notes.md
           generate_release_notes: true
           files: |
-            dist/HabitMap-windows-x64.zip
             dist/HabitMap.exe
-            dist/HabitMap.ico
-            dist/SHA256SUMS.txt
