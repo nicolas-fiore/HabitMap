@@ -14,7 +14,7 @@ use axum::{
     extract::{Query, State},
     http::{HeaderValue, header},
     response::{Html, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -106,6 +106,7 @@ struct WindowInfo {
 
 struct CurrentSession {
     rule_key: String,
+    day: String,
     window_title: String,
     session_id: i64,
     active_seconds: u64,
@@ -361,6 +362,13 @@ fn api_router(state: AppState) -> Router {
             get(sessions).delete(remove_session),
         )
         .route("/api/export", get(export_activity))
+        .route(
+            "/api/notes",
+            get(get_notes)
+                .post(save_note)
+                .put(save_note)
+                .delete(delete_note),
+        )
         .route("/api/insights", get(insights))
         .route("/api/pause", post(pause))
         .route("/api/settings", post(settings))
@@ -435,6 +443,11 @@ fn open_database() -> rusqlite::Result<Connection> {
             color TEXT NOT NULL DEFAULT '#3d7a52',
             enabled INTEGER NOT NULL DEFAULT 1,
             created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS daily_notes (
+            day TEXT PRIMARY KEY,
+            content TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT ''
         );
         CREATE INDEX IF NOT EXISTS idx_sessions_day ON activity_sessions(day);
         CREATE INDEX IF NOT EXISTS idx_daily_day ON daily_app_stats(day);
@@ -616,7 +629,9 @@ fn tracker_tick(state: &AppState, memory: &mut TrackerMemory) {
     };
 
     let keep_session = match (&memory.current, &matched, paused) {
-        (Some(current), Some((_, app)), false) => current.rule_key == app.rule_key,
+        (Some(current), Some((_, app)), false) => {
+            current.rule_key == app.rule_key && current.day == day
+        }
         _ => false,
     };
     if !keep_session {
@@ -634,6 +649,7 @@ fn tracker_tick(state: &AppState, memory: &mut TrackerMemory) {
                     let _ = tx.commit();
                     memory.current = Some(CurrentSession {
                         rule_key: app.rule_key.clone(),
+                        day: day.clone(),
                         window_title: win.title.clone(),
                         session_id: id,
                         active_seconds: 0,
@@ -863,12 +879,93 @@ unsafe extern "system" fn collect_window(hwnd: HWND, data: LPARAM) -> i32 {
     1
 }
 
+fn available_years(db: &Connection, current_year: i32) -> Vec<i32> {
+    let mut years = HashSet::new();
+    years.insert(current_year);
+    for sql in [
+        "SELECT DISTINCT substr(day, 1, 4) FROM daily_app_stats WHERE length(day) >= 4",
+        "SELECT DISTINCT substr(day, 1, 4) FROM activity_sessions WHERE length(day) >= 4",
+        "SELECT DISTINCT substr(day, 1, 4) FROM daily_notes WHERE length(day) >= 4 AND TRIM(content) != ''",
+    ] {
+        if let Ok(mut stmt) = db.prepare(sql) {
+            if let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) {
+                for year in rows.flatten().filter_map(|s| s.parse::<i32>().ok()) {
+                    if (2000..=2100).contains(&year) {
+                        years.insert(year);
+                    }
+                }
+            }
+        }
+    }
+    let mut list: Vec<i32> = years.into_iter().collect();
+    list.sort_unstable_by(|a, b| b.cmp(a));
+    list
+}
+
+fn live_streak_and_today(
+    db: &Connection,
+    filter_exe: Option<&str>,
+    today: NaiveDate,
+) -> (u64, u64, u64) {
+    let today_str = today.format("%Y-%m-%d").to_string();
+    let mut totals: HashMap<NaiveDate, (u64, u64)> = HashMap::new();
+    fn row_day_totals(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, u64, u64)> {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, i64>(1)? as u64,
+            row.get::<_, i64>(2)? as u64,
+        ))
+    }
+    if let Some(exe) = filter_exe {
+        if let Ok(mut stmt) = db.prepare(
+            "SELECT day, SUM(active_seconds), SUM(focused_seconds)
+             FROM daily_app_stats WHERE day<=?1 AND exe_name=?2 GROUP BY day",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![today_str, exe], row_day_totals) {
+                for (day_str, active, focused) in rows.flatten() {
+                    if let Ok(date) = NaiveDate::parse_from_str(&day_str, "%Y-%m-%d") {
+                        totals.insert(date, (active, focused));
+                    }
+                }
+            }
+        }
+    } else if let Ok(mut stmt) = db.prepare(
+        "SELECT day, SUM(active_seconds), SUM(focused_seconds)
+         FROM daily_app_stats WHERE day<=?1 GROUP BY day",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![today_str], row_day_totals) {
+            for (day_str, active, focused) in rows.flatten() {
+                if let Ok(date) = NaiveDate::parse_from_str(&day_str, "%Y-%m-%d") {
+                    totals.insert(date, (active, focused));
+                }
+            }
+        }
+    }
+
+    let (today_active, today_focused) = totals.get(&today).copied().unwrap_or((0, 0));
+    let mut cursor = if today_active > 0 {
+        today
+    } else {
+        today - ChronoDuration::days(1)
+    };
+    let mut streak = 0u64;
+    while totals.get(&cursor).is_some_and(|(active, _)| *active > 0) {
+        streak += 1;
+        cursor -= ChronoDuration::days(1);
+    }
+    (streak, today_active, today_focused)
+}
+
 async fn heatmap(State(state): State<AppState>, Query(query): Query<HashMap<String, String>>) -> Json<Value> {
     let requested = query
         .get("days")
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(365)
         .clamp(1, 3650);
+    let selected_year = query
+        .get("year")
+        .and_then(|s| s.parse::<i32>().ok())
+        .filter(|y| (2000..=2100).contains(y));
     let app_key = query.get("app").map(String::as_str).unwrap_or("all");
     let db = state.db.lock().unwrap();
     let filter_exe = if app_key == "all" {
@@ -884,14 +981,24 @@ async fn heatmap(State(state): State<AppState>, Query(query): Query<HashMap<Stri
         .flatten()
     };
     let today = Local::now().date_naive();
-    let start = today - ChronoDuration::days(requested - 1);
+    let (start, end) = if let Some(year) = selected_year {
+        (
+            NaiveDate::from_ymd_opt(year, 1, 1).unwrap_or(today),
+            NaiveDate::from_ymd_opt(year, 12, 31).unwrap_or(today),
+        )
+    } else {
+        (today - ChronoDuration::days(requested - 1), today)
+    };
+    let start_str = start.format("%Y-%m-%d").to_string();
+    let end_str = end.format("%Y-%m-%d").to_string();
+
     let mut totals: HashMap<String, (u64, u64)> = HashMap::new();
     if let Some(exe) = filter_exe.as_ref() {
         let mut stmt = db.prepare(
             "SELECT day, SUM(active_seconds), SUM(focused_seconds)
-             FROM daily_app_stats WHERE day>=?1 AND exe_name=?2 GROUP BY day",
+             FROM daily_app_stats WHERE day>=?1 AND day<=?2 AND exe_name=?3 GROUP BY day",
         ).unwrap();
-        if let Ok(rows) = stmt.query_map(params![start.to_string(), exe], |row| {
+        if let Ok(rows) = stmt.query_map(params![start_str, end_str, exe], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 (row.get::<_, i64>(1)? as u64),
@@ -905,9 +1012,9 @@ async fn heatmap(State(state): State<AppState>, Query(query): Query<HashMap<Stri
     } else {
         let mut stmt = db.prepare(
             "SELECT day, SUM(active_seconds), SUM(focused_seconds)
-             FROM daily_app_stats WHERE day>=?1 GROUP BY day",
+             FROM daily_app_stats WHERE day>=?1 AND day<=?2 GROUP BY day",
         ).unwrap();
-        if let Ok(rows) = stmt.query_map([start.to_string()], |row| {
+        if let Ok(rows) = stmt.query_map(params![start_str, end_str], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 (row.get::<_, i64>(1)? as u64),
@@ -920,12 +1027,22 @@ async fn heatmap(State(state): State<AppState>, Query(query): Query<HashMap<Stri
         }
     }
 
-    let mut days = Vec::with_capacity(requested as usize);
+    let mut note_days = Vec::new();
+    if let Ok(mut stmt) = db.prepare(
+        "SELECT day FROM daily_notes WHERE day>=?1 AND day<=?2 AND TRIM(content) != '' ORDER BY day DESC",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![start_str, end_str], |row| row.get::<_, String>(0)) {
+            note_days.extend(rows.flatten());
+        }
+    }
+
+    let span = (end - start).num_days().max(0) + 1;
+    let mut days = Vec::with_capacity(span as usize);
     let mut total_active = 0u64;
     let mut active_days = 0u64;
     let mut longest = 0u64;
     let mut run = 0u64;
-    for index in 0..requested {
+    for index in 0..span {
         let date = start + ChronoDuration::days(index);
         let key = date.format("%Y-%m-%d").to_string();
         let (active, focused) = totals.get(&key).copied().unwrap_or((0, 0));
@@ -944,17 +1061,24 @@ async fn heatmap(State(state): State<AppState>, Query(query): Query<HashMap<Stri
             "focused_seconds": focused
         }));
     }
-    let current_streak = if days.last().is_some_and(|d| d["active_seconds"].as_u64().unwrap_or(0) == 0) {
-        0
-    } else {
-        days.iter().rev().take_while(|d| d["active_seconds"].as_u64().unwrap_or(0) > 0).count() as u64
-    };
+
+    let (current_streak, today_active_seconds, today_focused_seconds) =
+        live_streak_and_today(&db, filter_exe.as_deref(), today);
+    let years = available_years(&db, today.year());
+
     Json(json!({
         "days": days,
         "current_streak": current_streak,
         "longest_streak": longest,
         "active_days": active_days,
-        "total_active_seconds": total_active
+        "total_active_seconds": total_active,
+        "today": today.format("%Y-%m-%d").to_string(),
+        "current_year": today.year(),
+        "selected_year": selected_year,
+        "available_years": years,
+        "today_active_seconds": today_active_seconds,
+        "today_focused_seconds": today_focused_seconds,
+        "note_days": note_days
     }))
 }
 
@@ -1101,20 +1225,31 @@ async fn export_activity(
     Query(query): Query<HashMap<String, String>>,
 ) -> Json<Value> {
     let range = query.get("range").map(String::as_str).unwrap_or("all");
-    let cutoff = match range {
-        "7" | "30" | "90" => range
-            .parse::<i64>()
-            .ok()
-            .map(|days| (Local::now().date_naive() - ChronoDuration::days(days - 1)).to_string()),
-        _ => None,
+    let year_opt = query
+        .get("year")
+        .and_then(|s| s.parse::<i32>().ok())
+        .filter(|y| (2000..=2100).contains(y));
+    let (start_day, end_day): (Option<String>, Option<String>) = if let Some(year) = year_opt {
+        (Some(format!("{year:04}-01-01")), Some(format!("{year:04}-12-31")))
+    } else {
+        let cutoff = match range {
+            "7" | "30" | "90" => range
+                .parse::<i64>()
+                .ok()
+                .map(|days| (Local::now().date_naive() - ChronoDuration::days(days - 1)).to_string()),
+            _ => None,
+        };
+        (cutoff, None)
     };
     let db = state.db.lock().unwrap();
     let mut items = Vec::new();
     if let Ok(mut stmt) = db.prepare(
         "SELECT id, exe_name, display_name, window_title, started_at, ended_at, day, active_seconds, focused_seconds
-         FROM activity_sessions WHERE (?1 IS NULL OR day >= ?1) ORDER BY started_at ASC",
+         FROM activity_sessions
+         WHERE (?1 IS NULL OR day >= ?1) AND (?2 IS NULL OR day <= ?2)
+         ORDER BY started_at ASC",
     ) {
-        if let Ok(rows) = stmt.query_map(params![cutoff], |row| {
+        if let Ok(rows) = stmt.query_map(params![start_day, end_day], |row| {
             Ok(json!({
                 "id": row.get::<_, i64>(0)?,
                 "exe_name": row.get::<_, String>(1)?,
@@ -1130,7 +1265,119 @@ async fn export_activity(
             items.extend(rows.flatten());
         }
     }
-    Json(json!({ "exported_at": Local::now().to_rfc3339(), "range": range, "sessions": items }))
+    let mut notes = Vec::new();
+    if let Ok(mut stmt) = db.prepare(
+        "SELECT day, content, updated_at
+         FROM daily_notes
+         WHERE TRIM(content) != '' AND (?1 IS NULL OR day >= ?1) AND (?2 IS NULL OR day <= ?2)
+         ORDER BY day DESC",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![start_day, end_day], |row| {
+            Ok(json!({
+                "day": row.get::<_, String>(0)?,
+                "content": row.get::<_, String>(1)?,
+                "updated_at": row.get::<_, String>(2)?,
+            }))
+        }) {
+            notes.extend(rows.flatten());
+        }
+    }
+    Json(json!({
+        "exported_at": Local::now().to_rfc3339(),
+        "range": range,
+        "year": year_opt,
+        "sessions": items,
+        "notes": notes
+    }))
+}
+
+async fn get_notes(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Json<Value> {
+    let db = state.db.lock().unwrap();
+    if let Some(day) = query.get("day").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let row = db
+            .query_row(
+                "SELECT content, updated_at FROM daily_notes WHERE day=?1",
+                [day],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        let (content, updated_at) = row.unwrap_or_default();
+        return Json(json!({
+            "day": day,
+            "content": content,
+            "updated_at": updated_at
+        }));
+    }
+    let year_opt = query
+        .get("year")
+        .and_then(|s| s.parse::<i32>().ok())
+        .filter(|y| (2000..=2100).contains(y));
+    let (start_day, end_day) = match year_opt {
+        Some(y) => (Some(format!("{y:04}-01-01")), Some(format!("{y:04}-12-31"))),
+        None => (None, None),
+    };
+    let mut notes = Vec::new();
+    if let Ok(mut stmt) = db.prepare(
+        "SELECT day, content, updated_at FROM daily_notes
+         WHERE TRIM(content) != '' AND (?1 IS NULL OR day >= ?1) AND (?2 IS NULL OR day <= ?2)
+         ORDER BY day DESC",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![start_day, end_day], |row| {
+            Ok(json!({
+                "day": row.get::<_, String>(0)?,
+                "content": row.get::<_, String>(1)?,
+                "updated_at": row.get::<_, String>(2)?,
+            }))
+        }) {
+            notes.extend(rows.flatten());
+        }
+    }
+    Json(json!({ "notes": notes }))
+}
+
+async fn save_note(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let day = body["day"].as_str().unwrap_or_default().trim().to_owned();
+    if NaiveDate::parse_from_str(&day, "%Y-%m-%d").is_err() {
+        return Json(json!({ "ok": false, "error": "Invalid date." }));
+    }
+    let content = body["content"].as_str().unwrap_or_default().to_owned();
+    let db = state.db.lock().unwrap();
+    if content.trim().is_empty() {
+        let _ = db.execute("DELETE FROM daily_notes WHERE day=?1", [&day]);
+        return Json(json!({ "ok": true, "day": day, "content": "", "updated_at": "" }));
+    }
+    let updated_at = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let ok = db
+        .execute(
+            "INSERT INTO daily_notes(day, content, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(day) DO UPDATE SET content=excluded.content, updated_at=excluded.updated_at",
+            params![day, content, updated_at],
+        )
+        .is_ok();
+    Json(json!({
+        "ok": ok,
+        "day": day,
+        "content": content,
+        "updated_at": updated_at
+    }))
+}
+
+async fn delete_note(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Json<Value> {
+    let day = query.get("day").map(String::as_str).unwrap_or_default().trim();
+    let db = state.db.lock().unwrap();
+    let _ = db.execute("DELETE FROM daily_notes WHERE day=?1", [day]);
+    Json(json!({ "ok": true }))
 }
 
 async fn remove_session(
@@ -1256,12 +1503,24 @@ async fn insights(
     State(state): State<AppState>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Json<Value> {
+    let year_opt = query
+        .get("year")
+        .and_then(|v| v.parse::<i32>().ok())
+        .filter(|y| (2000..=2100).contains(y));
     let days = query
         .get("days")
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(7)
         .clamp(1, 3650);
-    let start = (Local::now().date_naive() - ChronoDuration::days(days - 1)).to_string();
+    let today = Local::now().date_naive();
+    let (start, end) = if let Some(year) = year_opt {
+        (format!("{year:04}-01-01"), format!("{year:04}-12-31"))
+    } else {
+        (
+            (today - ChronoDuration::days(days - 1)).to_string(),
+            today.to_string(),
+        )
+    };
     let db = state.db.lock().unwrap();
     let mut hourly = vec![0u64; 24];
     let mut weekdays = vec![0u64; 7];
@@ -1270,9 +1529,9 @@ async fn insights(
     let mut total_focused = 0u64;
     if let Ok(mut stmt) = db.prepare(
         "SELECT exe_name, active_seconds, focused_seconds, started_at, day
-         FROM activity_sessions WHERE day>=?1",
+         FROM activity_sessions WHERE day>=?1 AND day<=?2",
     ) {
-        if let Ok(rows) = stmt.query_map([start], |row| {
+        if let Ok(rows) = stmt.query_map(params![start, end], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 (row.get::<_, i64>(1)? as u64),
@@ -1327,6 +1586,7 @@ async fn insights(
     } else {
         (total_active.saturating_mul(100) / total_focused) as u64
     };
+    let years = available_years(&db, today.year());
     Json(json!({
         "hourly_seconds": hourly,
         "weekday_seconds": weekdays,
@@ -1334,7 +1594,9 @@ async fn insights(
         "total_active_seconds": total_active,
         "focus_rate": focus_rate,
         "peak_hour": peak_hour,
-        "peak_weekday": peak_weekday
+        "peak_weekday": peak_weekday,
+        "available_years": years,
+        "current_year": today.year()
     }))
 }
 

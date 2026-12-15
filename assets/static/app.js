@@ -18,10 +18,20 @@ function localTodayStr() {
 
 const state = {
   activeTab: "overview",
+  lastKnownToday: localTodayStr(),
   selectedDay: localTodayStr(),
   breakdownScope: "day",
   insightsDays: 7,
+  insightsYear: "",
   heatmapApp: "all",
+  heatmapYear: String(new Date().getFullYear()),
+  availableYears: [new Date().getFullYear()],
+  noteDays: new Set(),
+  selectedDayNote: { day: localTodayStr(), content: "", updated_at: "" },
+  notebookOpen: false,
+  notebookDay: localTodayStr(),
+  notebookDirty: false,
+  notebookTimer: null,
   paused: false,
   stopped: false,
   liveExe: null,
@@ -31,6 +41,49 @@ const state = {
   todayByRule: {},
   searchQuery: "",
 };
+
+function shiftDay(dayStr, deltaDays) {
+  const [y, m, d] = dayStr.split("-").map(Number);
+  const dt = new Date(y, (m || 1) - 1, (d || 1) + deltaDays);
+  const yy = dt.getFullYear();
+  const mm = String(dt.getMonth() + 1).padStart(2, "0");
+  const dd = String(dt.getDate()).padStart(2, "0");
+  return `${yy}-${mm}-${dd}`;
+}
+
+function formatLongDay(dayStr) {
+  const [y, m, d] = dayStr.split("-").map(Number);
+  const dt = new Date(y, (m || 1) - 1, d || 1);
+  return dt.toLocaleDateString("en-US", {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+async function saveTextFile(suggestedName, content, mime, extension, description) {
+  if (typeof window.showSaveFilePicker === "function") {
+    const handle = await window.showSaveFilePicker({
+      suggestedName,
+      types: [{ description, accept: { [mime.split(";")[0]]: [extension] } }],
+    });
+    const writable = await handle.createWritable();
+    await writable.write(new Blob(["\ufeff", content], { type: mime }));
+    await writable.close();
+    return true;
+  }
+  const blob = new Blob(["\ufeff", content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = suggestedName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  return true;
+}
 
 function fmtDuration(seconds) {
   const s = Math.max(0, Math.round(seconds || 0));
@@ -387,12 +440,62 @@ async function loadRunningApps() {
   renderRunningApps();
 }
 
-async function loadHeatmap() {
-  const data = await api(`/api/heatmap?days=365&app=${encodeURIComponent(state.heatmapApp)}`);
-  const days = data.days || [];
+function syncYearSelectors(years) {
+  state.availableYears = years && years.length ? years : [new Date().getFullYear()];
+  const mapSelect = document.getElementById("heatmapYearSelect");
+  if (mapSelect) {
+    const currentVal = state.heatmapYear;
+    mapSelect.innerHTML = "";
+    for (const yr of state.availableYears) {
+      const opt = document.createElement("option");
+      opt.value = String(yr);
+      opt.textContent = String(yr);
+      mapSelect.appendChild(opt);
+    }
+    const rolling = document.createElement("option");
+    rolling.value = "rolling";
+    rolling.textContent = "Last 365 days";
+    mapSelect.appendChild(rolling);
+    const validValues = new Set([...state.availableYears.map(String), "rolling"]);
+    if (!validValues.has(currentVal)) state.heatmapYear = String(state.availableYears[0]);
+    mapSelect.value = state.heatmapYear;
+  }
+  const insSelect = document.getElementById("insightsYearSelect");
+  if (insSelect) {
+    insSelect.innerHTML = "";
+    const rollingOpt = document.createElement("option");
+    rollingOpt.value = "";
+    rollingOpt.textContent = "Recent range";
+    insSelect.appendChild(rollingOpt);
+    for (const yr of state.availableYears) {
+      const opt = document.createElement("option");
+      opt.value = String(yr);
+      opt.textContent = `${yr} (full year)`;
+      insSelect.appendChild(opt);
+    }
+    if (state.insightsYear && !state.availableYears.map(String).includes(state.insightsYear)) {
+      state.insightsYear = "";
+    }
+    insSelect.value = state.insightsYear;
+  }
+}
 
-  const todayStr = localTodayStr();
-  const todayObj = days.find((d) => d.day === todayStr) || { active_seconds: 0, focused_seconds: 0 };
+async function loadHeatmap() {
+  const yearQuery = state.heatmapYear === "rolling"
+    ? "days=365"
+    : `year=${encodeURIComponent(state.heatmapYear)}`;
+  const data = await api(`/api/heatmap?${yearQuery}&app=${encodeURIComponent(state.heatmapApp)}`);
+  const days = data.days || [];
+  if (Array.isArray(data.available_years)) {
+    syncYearSelectors(data.available_years);
+  }
+  state.noteDays = new Set(data.note_days || []);
+
+  const todayStr = data.today || localTodayStr();
+  const todayObj = days.find((d) => d.day === todayStr) || {
+    active_seconds: Number(data.today_active_seconds || 0),
+    focused_seconds: Number(data.today_focused_seconds || 0),
+  };
   const todayPct = todayObj.focused_seconds > 0
     ? Math.round((todayObj.active_seconds / todayObj.focused_seconds) * 100)
     : 0;
@@ -401,7 +504,8 @@ async function loadHeatmap() {
   document.getElementById("statTodayFocused").textContent = `${fmtShortDuration(todayObj.focused_seconds)} focused · ${todayPct}%`;
   document.getElementById("statCurrentStreak").textContent = `${data.current_streak}d`;
   document.getElementById("statLongestStreak").textContent = `Best: ${data.longest_streak}d · ${data.active_days} days`;
-  document.getElementById("statTotalActive").textContent = `Year total: ${fmtShortDuration(data.total_active_seconds)}`;
+  const totalPrefix = state.heatmapYear === "rolling" ? "365d total" : `${state.heatmapYear} total`;
+  document.getElementById("statTotalActive").textContent = `${totalPrefix}: ${fmtShortDuration(data.total_active_seconds)}`;
 
   const grid = document.getElementById("heatmapGrid");
   const monthsBar = document.getElementById("heatmapMonths");
@@ -437,15 +541,17 @@ async function loadHeatmap() {
   for (const item of days) {
     const cell = document.createElement("div");
     const lvl = levelForSeconds(item.active_seconds);
-    cell.className = `cell level-${lvl}${item.day === state.selectedDay ? " selected" : ""}`;
+    const hasNote = state.noteDays.has(item.day);
+    cell.className = `cell level-${lvl}${item.day === state.selectedDay ? " selected" : ""}${hasNote ? " has-note" : ""}`;
     cell.addEventListener("mouseenter", (e) => {
       const pct = item.focused_seconds > 0
         ? Math.round((item.active_seconds / item.focused_seconds) * 100)
         : 0;
+      const noteLine = state.noteDays.has(item.day) ? "<br/><em>Notebook note saved</em>" : "";
       tooltip.innerHTML = `
         <strong>${item.day}</strong><br/>
         Active: ${fmtDuration(item.active_seconds)}<br/>
-        Focused: ${fmtDuration(item.focused_seconds)} (${pct}%)
+        Focused: ${fmtDuration(item.focused_seconds)} (${pct}%)${noteLine}
       `;
       tooltip.style.left = `${e.clientX + 12}px`;
       tooltip.style.top = `${e.clientY + 12}px`;
@@ -460,7 +566,12 @@ async function loadHeatmap() {
       state.selectedDay = item.day;
       state.breakdownScope = "day";
       updateScopeButtons();
-      await Promise.all([loadHeatmap(), loadBreakdownAndSessions()]);
+      await Promise.all([loadHeatmap(), loadBreakdownAndSessions(), loadSelectedDayNote(item.day)]);
+      if (state.notebookOpen) await switchNotebookDay(item.day);
+    });
+    cell.addEventListener("dblclick", async () => {
+      state.selectedDay = item.day;
+      await openNotebook(item.day);
     });
     grid.appendChild(cell);
   }
@@ -558,7 +669,13 @@ async function loadBreakdownAndSessions() {
 }
 
 async function loadInsights() {
-  const data = await api(`/api/insights?days=${state.insightsDays}`);
+  const query = state.insightsYear
+    ? `year=${encodeURIComponent(state.insightsYear)}`
+    : `days=${state.insightsDays}`;
+  const data = await api(`/api/insights?${query}`);
+  if (Array.isArray(data.available_years)) {
+    syncYearSelectors(data.available_years);
+  }
   const hourly = data.hourly_seconds || [];
   const weekdays = data.weekday_seconds || [];
   const apps = data.apps || [];
@@ -664,8 +781,178 @@ async function loadInsights() {
     .join("");
 }
 
+async function loadSelectedDayNote(day = state.selectedDay) {
+  const data = await api(`/api/notes?day=${encodeURIComponent(day)}`);
+  state.selectedDayNote = {
+    day: data.day || day,
+    content: data.content || "",
+    updated_at: data.updated_at || "",
+  };
+  paintSelectedDayNoteCard();
+}
+
+function paintSelectedDayNoteCard() {
+  const note = state.selectedDayNote;
+  const todayStr = localTodayStr();
+  const label = document.getElementById("dayNoteLabel");
+  const preview = document.getElementById("dayNotePreview");
+  const editBtn = document.getElementById("editDayNoteBtn");
+  const exportBtn = document.getElementById("exportDayNoteBtn");
+  if (!label || !preview || !editBtn || !exportBtn) return;
+
+  const dayTitle = note.day === todayStr ? `Today (${note.day})` : note.day;
+  label.textContent = `Notebook · ${dayTitle}`;
+  const trimmed = (note.content || "").trim();
+  if (trimmed) {
+    const singleLine = trimmed.replace(/\s+/g, " ");
+    preview.textContent = singleLine.length > 150 ? `${singleLine.slice(0, 147)}…` : singleLine;
+    preview.classList.remove("is-empty");
+    editBtn.textContent = "Open note";
+    exportBtn.hidden = false;
+  } else {
+    preview.textContent = "No note for this day yet. Click to open your notebook page.";
+    preview.classList.add("is-empty");
+    editBtn.textContent = "Write note";
+    exportBtn.hidden = true;
+  }
+}
+
+async function flushNotebookSave() {
+  clearTimeout(state.notebookTimer);
+  state.notebookTimer = null;
+  if (!state.notebookDirty) return;
+  const editor = document.getElementById("notebookEditor");
+  const saveStatus = document.getElementById("notebookSaveStatus");
+  const content = editor ? editor.value : "";
+  const day = state.notebookDay;
+  if (saveStatus) saveStatus.textContent = "Saving…";
+  const result = await api("/api/notes", {
+    method: "POST",
+    body: JSON.stringify({ day, content }),
+  });
+  state.notebookDirty = false;
+  if (content.trim()) state.noteDays.add(day);
+  else state.noteDays.delete(day);
+  if (day === state.selectedDay) {
+    state.selectedDayNote = {
+      day,
+      content: result.content || "",
+      updated_at: result.updated_at || "",
+    };
+    paintSelectedDayNoteCard();
+  }
+  if (saveStatus) saveStatus.textContent = content.trim() ? "Saved" : "Cleared";
+  await Promise.all([loadHeatmap(), loadNotebookIndex(day.slice(0, 4))]);
+}
+
+async function loadNotebookIndex(yearStr) {
+  const list = document.getElementById("notebookIndexList");
+  const heading = document.getElementById("notebookIndexLabel");
+  if (!list || !heading) return;
+  heading.textContent = `Notes in ${yearStr}`;
+  const data = await api(`/api/notes?year=${encodeURIComponent(yearStr)}`);
+  const notes = data.notes || [];
+  list.innerHTML = "";
+  if (!notes.length) {
+    const empty = document.createElement("div");
+    empty.className = "sidebar-empty";
+    empty.textContent = `No saved notes in ${yearStr} yet.`;
+    list.appendChild(empty);
+    return;
+  }
+  for (const item of notes) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `notebook-index-item${item.day === state.notebookDay ? " active" : ""}`;
+    const snippet = (item.content || "").trim().replace(/\s+/g, " ");
+    btn.innerHTML = `<strong>${escapeHtml(item.day)}</strong><span>${escapeHtml(snippet)}</span>`;
+    btn.addEventListener("click", async () => {
+      state.selectedDay = item.day;
+      state.breakdownScope = "day";
+      updateScopeButtons();
+      await switchNotebookDay(item.day);
+      await Promise.all([loadHeatmap(), loadBreakdownAndSessions(), loadSelectedDayNote(item.day)]);
+    });
+    list.appendChild(btn);
+  }
+}
+
+async function switchNotebookDay(day) {
+  if (state.notebookDirty && state.notebookDay !== day) {
+    await flushNotebookSave();
+  }
+  state.notebookDay = day;
+  state.notebookDirty = false;
+  const editor = document.getElementById("notebookEditor");
+  const titleEl = document.getElementById("notebookDateTitle");
+  const subEl = document.getElementById("notebookDaySub");
+  const statsEl = document.getElementById("notebookDayStats");
+  const saveStatus = document.getElementById("notebookSaveStatus");
+  const exportStatus = document.getElementById("notebookExportStatus");
+  if (exportStatus) exportStatus.textContent = "";
+
+  const todayStr = localTodayStr();
+  if (titleEl) titleEl.textContent = day === todayStr ? "Today" : day;
+  if (subEl) subEl.textContent = formatLongDay(day);
+  if (saveStatus) saveStatus.textContent = "Loading…";
+
+  const [noteData, dayB] = await Promise.all([
+    api(`/api/notes?day=${encodeURIComponent(day)}`),
+    api(`/api/breakdown?day=${encodeURIComponent(day)}`),
+  ]);
+
+  if (editor) editor.value = noteData.content || "";
+  if (saveStatus) saveStatus.textContent = (noteData.content || "").trim() ? "Saved" : "Blank page";
+
+  if (statsEl) {
+    const items = dayB.items || [];
+    const totalSec = items.reduce((acc, item) => acc + (item.active_seconds || 0), 0);
+    if (totalSec > 0) {
+      const top = items.slice(0, 3).map((item) => `${item.display_name} (${fmtShortDuration(item.active_seconds)})`).join(" · ");
+      statsEl.innerHTML = `<strong>${fmtDuration(totalSec)} tracked</strong><br/>${escapeHtml(top)}`;
+    } else {
+      statsEl.textContent = "No tracked time logged on this day.";
+    }
+  }
+  await loadNotebookIndex(day.slice(0, 4));
+}
+
+async function openNotebook(day = state.selectedDay) {
+  const modal = document.getElementById("notebookModal");
+  if (!modal) return;
+  modal.classList.remove("hidden");
+  state.notebookOpen = true;
+  await switchNotebookDay(day);
+  document.getElementById("notebookEditor")?.focus();
+}
+
+async function closeNotebook() {
+  if (!state.notebookOpen) return;
+  await flushNotebookSave();
+  document.getElementById("notebookModal")?.classList.add("hidden");
+  state.notebookOpen = false;
+}
+
+async function exportSingleNote(day, content, statusEl = null) {
+  const text = (content || "").trim();
+  if (!text) return;
+  const md = `# ${formatLongDay(day)} (${day})\n\n${content.trimEnd()}\n`;
+  try {
+    await saveTextFile(`habitmap-note-${day}.md`, md, "text/markdown;charset=utf-8", ".md", "Markdown Note");
+    if (statusEl) statusEl.textContent = "Note exported";
+  } catch (error) {
+    if (statusEl) statusEl.textContent = error?.name === "AbortError" ? "Export cancelled." : "Export failed.";
+  }
+}
+
 async function refreshAll() {
-  await Promise.all([loadStatus(), loadTrackedApps(), loadHeatmap(), loadBreakdownAndSessions()]);
+  await Promise.all([
+    loadStatus(),
+    loadTrackedApps(),
+    loadHeatmap(),
+    loadBreakdownAndSessions(),
+    loadSelectedDayNote(state.selectedDay),
+  ]);
   await loadRunningApps();
   if (state.activeTab === "insights") await loadInsights();
 }
@@ -877,6 +1164,80 @@ document.getElementById("clearDayBtn").addEventListener("click", async () => {
   await Promise.all([loadHeatmap(), loadBreakdownAndSessions()]);
 });
 
+document.getElementById("heatmapYearSelect")?.addEventListener("change", async (e) => {
+  state.heatmapYear = e.target.value;
+  await loadHeatmap();
+});
+document.getElementById("insightsYearSelect")?.addEventListener("change", async (e) => {
+  state.insightsYear = e.target.value;
+  document.querySelectorAll(".insight-range").forEach((b) => {
+    b.classList.toggle("active", !state.insightsYear && Number(b.dataset.days) === state.insightsDays);
+  });
+  await loadInsights();
+});
+document.getElementById("openNotebookBtn")?.addEventListener("click", () => openNotebook(state.selectedDay));
+document.getElementById("editDayNoteBtn")?.addEventListener("click", () => openNotebook(state.selectedDay));
+document.getElementById("dayNotePreview")?.addEventListener("click", () => openNotebook(state.selectedDay));
+document.getElementById("exportDayNoteBtn")?.addEventListener("click", () => {
+  exportSingleNote(state.selectedDayNote.day, state.selectedDayNote.content);
+});
+document.getElementById("notebookCloseBtn")?.addEventListener("click", closeNotebook);
+document.getElementById("notebookDoneBtn")?.addEventListener("click", closeNotebook);
+document.getElementById("notebookModal")?.addEventListener("click", (e) => {
+  if (e.target.id === "notebookModal") closeNotebook();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && state.notebookOpen) closeNotebook();
+});
+document.getElementById("notebookPrevDayBtn")?.addEventListener("click", async () => {
+  const prev = shiftDay(state.notebookDay, -1);
+  state.selectedDay = prev;
+  state.breakdownScope = "day";
+  updateScopeButtons();
+  await switchNotebookDay(prev);
+  await Promise.all([loadHeatmap(), loadBreakdownAndSessions(), loadSelectedDayNote(prev)]);
+});
+document.getElementById("notebookTodayBtn")?.addEventListener("click", async () => {
+  const today = localTodayStr();
+  state.selectedDay = today;
+  state.breakdownScope = "day";
+  updateScopeButtons();
+  await switchNotebookDay(today);
+  await Promise.all([loadHeatmap(), loadBreakdownAndSessions(), loadSelectedDayNote(today)]);
+});
+document.getElementById("notebookNextDayBtn")?.addEventListener("click", async () => {
+  const next = shiftDay(state.notebookDay, 1);
+  state.selectedDay = next;
+  state.breakdownScope = "day";
+  updateScopeButtons();
+  await switchNotebookDay(next);
+  await Promise.all([loadHeatmap(), loadBreakdownAndSessions(), loadSelectedDayNote(next)]);
+});
+document.getElementById("notebookEditor")?.addEventListener("input", () => {
+  state.notebookDirty = true;
+  const saveStatus = document.getElementById("notebookSaveStatus");
+  if (saveStatus) saveStatus.textContent = "Editing…";
+  clearTimeout(state.notebookTimer);
+  state.notebookTimer = setTimeout(() => { flushNotebookSave(); }, 400);
+});
+document.getElementById("notebookDeleteBtn")?.addEventListener("click", async () => {
+  const editor = document.getElementById("notebookEditor");
+  if (editor) editor.value = "";
+  state.notebookDirty = true;
+  await flushNotebookSave();
+});
+document.getElementById("notebookExportBtn")?.addEventListener("click", async () => {
+  await flushNotebookSave();
+  const editor = document.getElementById("notebookEditor");
+  const statusEl = document.getElementById("notebookExportStatus");
+  const text = editor ? editor.value : "";
+  if (!text.trim()) {
+    if (statusEl) statusEl.textContent = "Write a note first.";
+    return;
+  }
+  await exportSingleNote(state.notebookDay, text, statusEl);
+});
+
 document.getElementById("exportActivityBtn").addEventListener("click", async () => {
   const button = document.getElementById("exportActivityBtn");
   const status = document.getElementById("exportStatus");
@@ -888,29 +1249,42 @@ document.getElementById("exportActivityBtn").addEventListener("click", async () 
     const data = await api(`/api/export?range=${encodeURIComponent(range)}`);
     let content;
     let mime;
-    if (format === "json") {
+    let extension;
+    let description;
+    let labelCount;
+    let labelNoun;
+    if (format === "notes") {
+      const notes = data.notes || [];
+      content = [
+        "# HabitMap Notebook Notes",
+        "",
+        ...notes.flatMap((n) => [`## ${n.day}`, "", (n.content || "").trim(), ""]),
+      ].join("\n");
+      mime = "text/markdown;charset=utf-8";
+      extension = ".md";
+      description = "Markdown Notes";
+      labelCount = notes.length;
+      labelNoun = notes.length === 1 ? "note" : "notes";
+    } else if (format === "json") {
       content = JSON.stringify(data, null, 2);
       mime = "application/json";
+      extension = ".json";
+      description = "JSON";
+      labelCount = (data.sessions || []).length;
+      labelNoun = labelCount === 1 ? "session" : "sessions";
     } else {
       const columns = ["id", "activity", "exe_name", "title", "started_at", "ended_at", "day", "active_seconds", "focused_seconds"];
       const quote = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
       content = [columns.join(","), ...(data.sessions || []).map((row) => columns.map((key) => quote(row[key])).join(","))].join("\r\n");
       mime = "text/csv;charset=utf-8";
+      extension = ".csv";
+      description = "CSV";
+      labelCount = (data.sessions || []).length;
+      labelNoun = labelCount === 1 ? "session" : "sessions";
     }
-    if (typeof window.showSaveFilePicker !== "function") {
-      status.textContent = "This app window cannot open a save dialog.";
-      return;
-    }
-    const extension = format === "json" ? ".json" : ".csv";
-    const handle = await window.showSaveFilePicker({
-      suggestedName: `habitmap-activity-${range}-${localTodayStr()}${extension}`,
-      types: [{ description: format.toUpperCase(), accept: { [format === "json" ? "application/json" : "text/csv"]: [extension] } }],
-    });
-    const writable = await handle.createWritable();
-    await writable.write(new Blob(["\ufeff", content], { type: mime }));
-    await writable.close();
-    const count = (data.sessions || []).length;
-    status.textContent = `${count} ${count === 1 ? "session" : "sessions"} exported`;
+    const prefix = format === "notes" ? "habitmap-notes" : "habitmap-activity";
+    await saveTextFile(`${prefix}-${range}-${localTodayStr()}${extension}`, content, mime, extension, description);
+    status.textContent = `${labelCount} ${labelNoun} exported`;
   } catch (error) {
     status.textContent = error?.name === "AbortError" ? "Export cancelled." : "Export failed. Try again.";
   } finally {
@@ -920,7 +1294,10 @@ document.getElementById("exportActivityBtn").addEventListener("click", async () 
 
 document.querySelectorAll(".insight-range").forEach((btn) => {
   btn.addEventListener("click", async () => {
+    state.insightsYear = "";
     state.insightsDays = Number(btn.dataset.days);
+    const insSelect = document.getElementById("insightsYearSelect");
+    if (insSelect) insSelect.value = "";
     document.querySelectorAll(".insight-range").forEach((b) => {
       b.classList.toggle("active", b === btn);
     });
@@ -1006,9 +1383,27 @@ document.getElementById("finishActivityButton").addEventListener("click", async 
   activityReadout.textContent = `${name} logged`;
   await Promise.all([loadHeatmap(), loadBreakdownAndSessions()]);
 });
+function checkDayRollover() {
+  const nowToday = localTodayStr();
+  if (nowToday === state.lastKnownToday) return false;
+  const oldToday = state.lastKnownToday;
+  const oldYear = oldToday.slice(0, 4);
+  const newYear = nowToday.slice(0, 4);
+  if (state.selectedDay === oldToday) state.selectedDay = nowToday;
+  if (newYear !== oldYear && state.heatmapYear === oldYear) state.heatmapYear = newYear;
+  state.lastKnownToday = nowToday;
+  refreshAll();
+  return true;
+}
+
+window.addEventListener("focus", checkDayRollover);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) checkDayRollover();
+});
 setInterval(loadStatus, 1000);
 setInterval(() => {
-  if (!state.stopped) {
+  if (state.stopped) return;
+  if (!checkDayRollover()) {
     loadHeatmap();
     loadBreakdownAndSessions();
   }

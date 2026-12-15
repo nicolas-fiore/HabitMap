@@ -58,7 +58,7 @@
                   <select id="exportRange" class="clean-input"><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="all">All history</option></select>
                 </label>
                 <label class="setting-control">Format
-                  <select id="exportFormat" class="clean-input"><option value="csv">CSV</option><option value="json">JSON</option></select>
+                  <select id="exportFormat" class="clean-input"><option value="csv">CSV</option><option value="json">JSON</option><option value="notes">Notes (Markdown)</option></select>
                 </label>
                 <button id="exportActivityBtn" class="primary-btn export-button" type="button">Export file</button>
                 <span id="exportStatus" class="export-status" aria-live="polite"></span>
@@ -86,6 +86,7 @@
             <h1>Today</h1>
             <p id="selectedDayBanner" class="view-sub">Today</p>
           </div>
+          <button id="openNotebookBtn" class="sb-btn notebook-open-btn" type="button">Open notebook</button>
         </header>
 
         <section class="metrics-bar">
@@ -109,7 +110,10 @@
         <section class="section-block">
           <div class="section-head">
             <h2>Days on the map</h2>
-            <div id="heatmapAppChips" class="chip-bar"></div>
+            <div class="heatmap-controls">
+              <select id="heatmapYearSelect" class="clean-input year-select" aria-label="Sort map by year"></select>
+              <div id="heatmapAppChips" class="chip-bar"></div>
+            </div>
           </div>
 
           <div class="heatmap-scroll">
@@ -123,7 +127,7 @@
           </div>
 
           <div class="heatmap-foot">
-            <span class="foot-hint"></span>
+            <span class="foot-hint">Click any day to inspect or open its notebook page</span>
             <div class="legend">
               <span>0m</span>
               <span class="cell level-0"></span>
@@ -132,6 +136,17 @@
               <span class="cell level-3"></span>
               <span class="cell level-4"></span>
               <span>3h+</span>
+            </div>
+          </div>
+
+          <div id="dayNoteCard" class="day-note-strip">
+            <div class="day-note-copy">
+              <span id="dayNoteLabel" class="day-note-label">Notebook · Today</span>
+              <p id="dayNotePreview" class="day-note-preview">No note for this day yet.</p>
+            </div>
+            <div class="day-note-actions">
+              <button id="exportDayNoteBtn" class="sb-btn" type="button" hidden>Export note</button>
+              <button id="editDayNoteBtn" class="primary-btn day-note-open-btn" type="button">Write note</button>
             </div>
           </div>
         </section>
@@ -194,10 +209,13 @@
             <h1>Insights</h1>
             <p id="insightSummaryLine" class="view-sub">Patterns across your tracked time</p>
           </div>
-          <div class="segmented-text">
-            <button class="seg-link insight-range active" data-days="7">7d</button>
-            <button class="seg-link insight-range" data-days="30">30d</button>
-            <button class="seg-link insight-range" data-days="90">90d</button>
+          <div class="insights-controls">
+            <select id="insightsYearSelect" class="clean-input year-select" aria-label="Filter insights by year"></select>
+            <div class="segmented-text">
+              <button class="seg-link insight-range active" data-days="7">7d</button>
+              <button class="seg-link insight-range" data-days="30">30d</button>
+              <button class="seg-link insight-range" data-days="90">90d</button>
+            </div>
           </div>
         </header>
 
@@ -273,6 +291,52 @@
           </div>
         </section>
       </main>
+    </div>
+  </div>
+
+  <div id="notebookModal" class="notebook-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="notebookDateTitle">
+    <div class="notebook-cover">
+      <div class="notebook-spread">
+        <aside class="notebook-page notebook-page-left">
+          <div class="notebook-left-top">
+            <span class="notebook-kicker">DAILY NOTEBOOK</span>
+            <h2 id="notebookDateTitle" class="notebook-date-title">Today</h2>
+            <p id="notebookDaySub" class="notebook-day-sub"></p>
+            <div class="notebook-day-nav">
+              <button id="notebookPrevDayBtn" class="sb-btn" type="button" title="Previous day">‹ Prev</button>
+              <button id="notebookTodayBtn" class="sb-btn" type="button" title="Jump to today">Today</button>
+              <button id="notebookNextDayBtn" class="sb-btn" type="button" title="Next day">Next ›</button>
+            </div>
+            <div id="notebookDayStats" class="notebook-day-stats"></div>
+          </div>
+          <div class="notebook-index-wrap">
+            <div id="notebookIndexLabel" class="notebook-index-label">Notes this year</div>
+            <div id="notebookIndexList" class="notebook-index-list"></div>
+          </div>
+        </aside>
+
+        <div class="notebook-spine" aria-hidden="true">
+          <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+        </div>
+
+        <section class="notebook-page notebook-page-right">
+          <div class="notebook-sheet-head">
+            <span id="notebookSaveStatus" class="notebook-save-status">Ready</span>
+            <button id="notebookCloseBtn" class="sb-btn notebook-close-btn" type="button" aria-label="Close notebook">Close</button>
+          </div>
+          <div class="notebook-ruled-area">
+            <textarea id="notebookEditor" class="notebook-editor" placeholder="Write your note for this day…"></textarea>
+          </div>
+          <div class="notebook-sheet-foot">
+            <button id="notebookDeleteBtn" class="quiet-danger-btn" type="button">Clear note</button>
+            <div class="notebook-foot-right">
+              <span id="notebookExportStatus" class="export-status" aria-live="polite"></span>
+              <button id="notebookExportBtn" class="sb-btn" type="button">Export note</button>
+              <button id="notebookDoneBtn" class="primary-btn" type="button">Done</button>
+            </div>
+          </div>
+        </section>
+      </div>
     </div>
   </div>
 

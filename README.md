@@ -25,8 +25,9 @@ The release is not code-signed, so Windows may show a SmartScreen warning (`More
 - Tracks time in the apps you add while they are in focus.
 - Shows a live app timer, dims it when that app is not in focus, and switches to the app currently in focus.
 - Lets you pause app tracking or pause and resume an offline activity such as reading, walking, or sports.
-- Shows your time on a yearly map and in Insights.
-- Exports sessions as CSV or JSON to a location you choose.
+- Shows your time on a yearly map (sortable by calendar year) and in Insights.
+- Includes a daily ruled notebook for any day on the map, with one-click Markdown export.
+- Exports sessions and notebook notes as CSV, JSON, or Markdown to a location you choose.
 - Includes themes, accent colors (including the window title bar, logo frame, and scrollbars), and app renaming.
 
 ### More views
