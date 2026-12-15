@@ -2279,6 +2279,26 @@ html[data-theme] .seg-link:hover,
 html[data-theme] .filter-chip:hover,
 html[data-theme] .row-action:hover { color: var(--ink) !important; }
 
+html[data-theme] .session-row { border-bottom-color: var(--hairline) !important; }
+html[data-theme] .session-row:hover,
+html[data-theme] .app-row:hover,
+html[data-theme] .nav-item:hover {
+  background: var(--hover-bg) !important;
+  color: var(--ink) !important;
+}
+html[data-theme] .row-action:hover {
+  background: var(--hover-bg) !important;
+  color: var(--ink) !important;
+}
+html[data-theme] .row-action.del:hover {
+  background: var(--red-soft) !important;
+  color: #b5453a !important;
+}
+html[data-mode="dark"] .row-action.del:hover {
+  background: rgba(235, 132, 117, 0.16) !important;
+  color: #ff9c8f !important;
+}
+
 html[data-theme] .bar-track { background: color-mix(in srgb, var(--ink) 13%, transparent) !important; }
 html[data-theme] .pill-meta {
   background: var(--surface) !important;
