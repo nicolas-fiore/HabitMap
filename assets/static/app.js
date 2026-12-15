@@ -238,7 +238,7 @@ async function addTrackedApp(exeName, displayName, titleFilter = "") {
   await refreshAll();
 }
 
-async function loadTrackedApps() {
+async function loadTrackedApps(force = false) {
   const todayStr = localTodayStr();
   const [data, todayB] = await Promise.all([
     api("/api/tracked-apps"),
@@ -309,6 +309,10 @@ async function loadTrackedApps() {
   }
 
   const container = document.getElementById("trackedAppsList");
+  if (!force && container.querySelector(".rename-app-form")) {
+    paintAppSessionTimer(state.live);
+    return;
+  }
   if (state.trackedApps.length === 0) {
     container.innerHTML = "";
     container.hidden = true;
@@ -359,9 +363,12 @@ async function loadTrackedApps() {
         const displayName = input.value.trim();
         if (!displayName) { input.focus(); return; }
         const result = await api("/api/tracked-apps", { method: "PATCH", body: JSON.stringify({ rule_key: key, display_name: displayName }) });
-        if (result.ok) await refreshAll();
+        if (result.ok) {
+          form.remove();
+          await refreshAll();
+        }
       });
-      meta.querySelector(".rename-cancel").addEventListener("click", () => loadTrackedApps());
+      meta.querySelector(".rename-cancel").addEventListener("click", () => loadTrackedApps(true));
     });
     row.querySelector(".toggle-btn").addEventListener("click", async () => {
       await api("/api/tracked-apps", {
@@ -586,7 +593,7 @@ function updateScopeButtons() {
   document.getElementById("scope30dBtn").classList.toggle("active", state.breakdownScope === "30d");
 }
 
-async function loadBreakdownAndSessions() {
+async function loadBreakdownAndSessions(force = false) {
   const isDay = state.breakdownScope === "day";
   const breakdownUrl = isDay
     ? `/api/breakdown?day=${encodeURIComponent(state.selectedDay)}`
@@ -636,6 +643,7 @@ async function loadBreakdownAndSessions() {
   }
 
   const sList = document.getElementById("sessionsList");
+  if (!force && sList.querySelector(".rename-app-form")) return;
   const sessions = sData.sessions || [];
   if (sessions.length === 0) {
     sList.innerHTML = "";
@@ -660,10 +668,12 @@ async function loadBreakdownAndSessions() {
           <button class="row-action del del-session-btn" type="button" title="Remove this session">Remove</button>
         </div>
       `;
-      el.querySelector(".rename-session-btn").addEventListener("click", () => {
+      const renameBtn = el.querySelector(".rename-session-btn");
+      renameBtn.addEventListener("click", () => {
         const left = el.querySelector(".session-left");
         const nameEl = left.querySelector(".session-name");
         if (!nameEl) return;
+        renameBtn.hidden = true;
         const form = document.createElement("form");
         form.className = "rename-app-form";
         form.autocomplete = "off";
@@ -672,6 +682,12 @@ async function loadBreakdownAndSessions() {
         const input = form.querySelector(".rename-app-input");
         input.focus();
         input.select();
+        input.addEventListener("keydown", (event) => {
+          if (event.key === "Escape") {
+            event.stopPropagation();
+            loadBreakdownAndSessions(true);
+          }
+        });
         form.addEventListener("submit", async (event) => {
           event.preventDefault();
           const displayName = input.value.trim();
@@ -684,15 +700,15 @@ async function loadBreakdownAndSessions() {
             body: JSON.stringify({ id: s.id, display_name: displayName }),
           });
           if (result.ok) {
-            await Promise.all([loadHeatmap(), loadBreakdownAndSessions()]);
+            await Promise.all([loadHeatmap(), loadBreakdownAndSessions(true)]);
             if (state.activeTab === "insights") await loadInsights();
           }
         });
-        form.querySelector(".rename-cancel").addEventListener("click", () => loadBreakdownAndSessions());
+        form.querySelector(".rename-cancel").addEventListener("click", () => loadBreakdownAndSessions(true));
       });
       el.querySelector(".del-session-btn").addEventListener("click", async () => {
         await api(`/api/sessions?id=${encodeURIComponent(s.id)}`, { method: "DELETE" });
-        await Promise.all([loadHeatmap(), loadBreakdownAndSessions()]);
+        await Promise.all([loadHeatmap(), loadBreakdownAndSessions(true)]);
         if (state.activeTab === "insights") await loadInsights();
       });
       sList.appendChild(el);
@@ -980,9 +996,9 @@ async function exportSingleNote(day, content, statusEl = null) {
 async function refreshAll() {
   await Promise.all([
     loadStatus(),
-    loadTrackedApps(),
+    loadTrackedApps(true),
     loadHeatmap(),
-    loadBreakdownAndSessions(),
+    loadBreakdownAndSessions(true),
     loadSelectedDayNote(state.selectedDay),
   ]);
   await loadRunningApps();
