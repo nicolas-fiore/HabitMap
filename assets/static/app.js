@@ -1078,40 +1078,157 @@ async function loadInsights() {
     wBox.appendChild(col);
   }
 
-  // App Share SVG Donut
-  const svg = document.getElementById("appDonutSvg");
+  // App Share Mosaic Graph
+  const mosaic = document.getElementById("appMosaic");
   const legend = document.getElementById("donutLegend");
-  const activeApps = apps.filter((a) => a.active_seconds > 0);
+  const activeApps = apps
+    .filter((a) => a.active_seconds > 0)
+    .sort((a, b) => b.active_seconds - a.active_seconds);
   const totalAct = activeApps.reduce((acc, a) => acc + a.active_seconds, 0);
-  const r = 44;
-  const circ = 2 * Math.PI * r;
 
   if (totalAct <= 0) {
-    svg.innerHTML = "";
-    legend.innerHTML = "";
+    if (mosaic) mosaic.innerHTML = "";
+    if (legend) legend.innerHTML = "";
     return;
   }
 
-  let offset = 0;
-  let circles = "";
-  for (const app of activeApps) {
-    const frac = app.active_seconds / totalAct;
-    const len = frac * circ;
-    const swatch = resolveEntryColor(app.exe_name, app.color);
-    circles += `<circle cx="60" cy="60" r="${r}" fill="none" stroke="${swatch}" stroke-width="18" stroke-dasharray="${len} ${circ - len}" stroke-dashoffset="${-offset}" />`;
-    offset += len;
-  }
-  svg.innerHTML = circles;
+  const accentHex = readAppearance().accent || "#365c48";
+  const accentRgb = parseHexRgb(accentHex);
+  const fallbackSwatches = [
+    accentHex,
+    rgbToHex(mixRgb(accentRgb, [215, 165, 78], 0.45)),
+    rgbToHex(mixRgb(accentRgb, [84, 154, 168], 0.48)),
+    rgbToHex(mixRgb(accentRgb, [176, 108, 146], 0.45)),
+    rgbToHex(mixRgb(accentRgb, [126, 168, 108], 0.48)),
+    rgbToHex(mixRgb(accentRgb, [210, 118, 92], 0.48)),
+  ];
+  let fallbackIdx = 0;
+  const coloredApps = activeApps.map((app) => {
+    const isDefault = !app.color || app.color === "#3d7a52" || String(app.exe_name || "").startsWith("manual:");
+    const hex = isDefault
+      ? fallbackSwatches[fallbackIdx++ % fallbackSwatches.length]
+      : app.color;
+    return { ...app, mosaicColor: hex };
+  });
 
-  legend.innerHTML = activeApps
-    .slice(0, 5)
+  // Group tiny trailing slices (< 2% past top 7) into "Other" so mosaic tiles stay clean
+  let mosaicEntries = coloredApps;
+  if (coloredApps.length > 7) {
+    const head = coloredApps.slice(0, 6);
+    const tail = coloredApps.slice(6);
+    const tailSec = tail.reduce((acc, a) => acc + a.active_seconds, 0);
+    mosaicEntries = [
+      ...head,
+      {
+        display_name: `Other (${tail.length})`,
+        exe_name: "other",
+        active_seconds: tailSec,
+        mosaicColor: rgbToHex(mixRgb(accentRgb, [130, 136, 145], 0.6)),
+      },
+    ];
+  }
+
+  // Squarified treemap layout over 100 x 100 percentage box (aspect ~ 2.8:1 -> virtual 280 x 100)
+  function squarifyMosaic(items, w, h) {
+    const total = items.reduce((s, x) => s + x.active_seconds, 0);
+    if (!total) return [];
+    const areaTotal = w * h;
+    const nodes = items.map((item) => ({
+      item,
+      area: (item.active_seconds / total) * areaTotal,
+    }));
+    const rects = [];
+    function worstRatio(row, shortSide) {
+      if (!row.length || shortSide <= 0) return Infinity;
+      const sum = row.reduce((s, n) => s + n.area, 0);
+      let maxA = 0;
+      let minA = Infinity;
+      for (const n of row) {
+        if (n.area > maxA) maxA = n.area;
+        if (n.area < minA) minA = n.area;
+      }
+      const s2 = shortSide * shortSide;
+      return Math.max((s2 * maxA) / (sum * sum), (sum * sum) / (s2 * minA));
+    }
+    function layoutRow(row, box) {
+      const sum = row.reduce((s, n) => s + n.area, 0);
+      if (box.w >= box.h) {
+        const colW = sum / box.h;
+        let cy = box.y;
+        for (const n of row) {
+          const rh = n.area / colW;
+          rects.push({ item: n.item, x: box.x, y: cy, w: colW, h: rh });
+          cy += rh;
+        }
+        return { x: box.x + colW, y: box.y, w: Math.max(0, box.w - colW), h: box.h };
+      }
+      const rowH = sum / box.w;
+      let cx = box.x;
+      for (const n of row) {
+        const rw = n.area / rowH;
+        rects.push({ item: n.item, x: cx, y: box.y, w: rw, h: rowH });
+        cx += rw;
+      }
+      return { x: box.x, y: box.y + rowH, w: box.w, h: Math.max(0, box.h - rowH) };
+    }
+    let remaining = [...nodes];
+    let box = { x: 0, y: 0, w, h };
+    let row = [];
+    while (remaining.length) {
+      const shortSide = Math.min(box.w, box.h);
+      const next = remaining[0];
+      const withNext = [...row, next];
+      if (!row.length || worstRatio(withNext, shortSide) <= worstRatio(row, shortSide)) {
+        row.push(remaining.shift());
+      } else {
+        box = layoutRow(row, box);
+        row = [];
+      }
+    }
+    if (row.length) layoutRow(row, box);
+    return rects.map((r) => ({
+      item: r.item,
+      xPct: (r.x / w) * 100,
+      yPct: (r.y / h) * 100,
+      wPct: (r.w / w) * 100,
+      hPct: (r.h / h) * 100,
+    }));
+  }
+
+  if (mosaic) {
+    const rects = squarifyMosaic(mosaicEntries, 280, 100);
+    mosaic.innerHTML = "";
+    for (const tile of rects) {
+      const app = tile.item;
+      const pct = Math.max(1, Math.round((app.active_seconds / totalAct) * 100));
+      const tileRgb = parseHexRgb(app.mosaicColor);
+      const tileInk = relLuminance(tileRgb) > 0.42 ? "#171a18" : "#ffffff";
+      const el = document.createElement("div");
+      el.className = "mosaic-tile";
+      el.style.left = `${tile.xPct.toFixed(2)}%`;
+      el.style.top = `${tile.yPct.toFixed(2)}%`;
+      el.style.width = `${tile.wPct.toFixed(2)}%`;
+      el.style.height = `${tile.hPct.toFixed(2)}%`;
+      el.style.background = app.mosaicColor;
+      el.style.color = tileInk;
+      el.title = `${app.display_name}: ${pct}% · ${fmtDuration(app.active_seconds)}`;
+      if (tile.wPct >= 18 && tile.hPct >= 34) {
+        el.innerHTML = `<span class="mosaic-tile-name">${escapeHtml(app.display_name)}</span><span class="mosaic-tile-pct">${pct}%</span>`;
+      } else if (tile.wPct >= 11 && tile.hPct >= 22) {
+        el.innerHTML = `<span class="mosaic-tile-pct">${pct}%</span>`;
+      }
+      mosaic.appendChild(el);
+    }
+  }
+
+  legend.innerHTML = coloredApps
+    .slice(0, 6)
     .map((app) => {
       const pct = Math.round((app.active_seconds / totalAct) * 100);
-      const swatch = resolveEntryColor(app.exe_name, app.color);
       return `
         <div class="donut-item">
           <div class="donut-item-left">
-            <span class="color-dot" style="background:${swatch}"></span>
+            <span class="color-dot" style="background:${app.mosaicColor}"></span>
             <span>${escapeHtml(app.display_name)}</span>
           </div>
           <span class="donut-pct">${pct}% · ${fmtShortDuration(app.active_seconds)}</span>
@@ -1610,6 +1727,7 @@ function saveAppearance(immediate = true) {
   localStorage.setItem("habitmap-appearance", JSON.stringify(settings));
   applyAppearance(settings);
   syncAppearanceToHost(settings, immediate);
+  if (state.activeTab === "insights") loadInsights();
   requestAnimationFrame(positionSettingsPopover);
 }
 const initialAppearance = readAppearance();
