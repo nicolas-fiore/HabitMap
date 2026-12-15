@@ -651,17 +651,49 @@ async function loadBreakdownAndSessions() {
         <div class="session-left">
           <span class="color-dot" style="background:${s.color || "#3d7a52"}"></span>
           <span class="session-clock">${startTime}–${endTime}</span>
-          <strong>${escapeHtml(s.display_name)}</strong>
+          <strong class="session-name">${escapeHtml(s.display_name)}</strong>
           <span class="session-title">${escapeHtml(s.window_title || "")}</span>
         </div>
         <div class="session-right">
           <span>${fmtDuration(s.active_seconds)} (${rate}%)</span>
-          <button class="row-action del del-session-btn" title="Remove this session">Remove</button>
+          <button class="row-action rename-session-btn" type="button" title="Rename this session">Rename</button>
+          <button class="row-action del del-session-btn" type="button" title="Remove this session">Remove</button>
         </div>
       `;
+      el.querySelector(".rename-session-btn").addEventListener("click", () => {
+        const left = el.querySelector(".session-left");
+        const nameEl = left.querySelector(".session-name");
+        if (!nameEl) return;
+        const form = document.createElement("form");
+        form.className = "rename-app-form";
+        form.autocomplete = "off";
+        form.innerHTML = `<input type="text" class="clean-input rename-app-input" maxlength="80" autocomplete="new-password" aria-label="Session name" value="${escapeHtml(s.display_name)}"><button class="row-action" type="submit">Save</button><button class="row-action rename-cancel" type="button">Cancel</button>`;
+        nameEl.replaceWith(form);
+        const input = form.querySelector(".rename-app-input");
+        input.focus();
+        input.select();
+        form.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const displayName = input.value.trim();
+          if (!displayName) {
+            input.focus();
+            return;
+          }
+          const result = await api("/api/sessions", {
+            method: "PATCH",
+            body: JSON.stringify({ id: s.id, display_name: displayName }),
+          });
+          if (result.ok) {
+            await Promise.all([loadHeatmap(), loadBreakdownAndSessions()]);
+            if (state.activeTab === "insights") await loadInsights();
+          }
+        });
+        form.querySelector(".rename-cancel").addEventListener("click", () => loadBreakdownAndSessions());
+      });
       el.querySelector(".del-session-btn").addEventListener("click", async () => {
         await api(`/api/sessions?id=${encodeURIComponent(s.id)}`, { method: "DELETE" });
         await Promise.all([loadHeatmap(), loadBreakdownAndSessions()]);
+        if (state.activeTab === "insights") await loadInsights();
       });
       sList.appendChild(el);
     }

@@ -359,7 +359,7 @@ fn api_router(state: AppState) -> Router {
         .route("/api/breakdown", get(breakdown))
         .route(
             "/api/sessions",
-            get(sessions).delete(remove_session),
+            get(sessions).patch(patch_session).delete(remove_session),
         )
         .route("/api/export", get(export_activity))
         .route(
@@ -1378,6 +1378,77 @@ async fn delete_note(
     let db = state.db.lock().unwrap();
     let _ = db.execute("DELETE FROM daily_notes WHERE day=?1", [day]);
     Json(json!({ "ok": true }))
+}
+
+async fn patch_session(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let Some(id) = body["id"].as_i64() else {
+        return Json(json!({ "ok": false, "error": "Missing session id." }));
+    };
+    let display_name = body["display_name"].as_str().unwrap_or_default().trim();
+    if display_name.is_empty() || display_name.chars().count() > 80 {
+        return Json(json!({ "ok": false, "error": "Enter a name up to 80 characters." }));
+    }
+    let db = state.db.lock().unwrap();
+    let existing = db
+        .query_row(
+            "SELECT day, exe_name, active_seconds, focused_seconds
+             FROM activity_sessions WHERE id=?1",
+            [id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .optional()
+        .ok()
+        .flatten();
+    let Some((day, old_exe, active, focused)) = existing else {
+        return Json(json!({ "ok": false, "error": "Session not found." }));
+    };
+
+    let new_exe = if old_exe.starts_with("manual:") {
+        format!("manual:{}", display_name.to_lowercase())
+    } else {
+        old_exe.clone()
+    };
+
+    let ok = db
+        .execute(
+            "UPDATE activity_sessions SET exe_name=?1, display_name=?2 WHERE id=?3",
+            params![new_exe, display_name, id],
+        )
+        .unwrap_or(0)
+        > 0;
+
+    if ok && new_exe != old_exe {
+        let _ = db.execute(
+            "UPDATE daily_app_stats SET active_seconds=MAX(0, active_seconds-?1),
+                focused_seconds=MAX(0, focused_seconds-?2)
+             WHERE day=?3 AND exe_name=?4",
+            params![active, focused, day, old_exe],
+        );
+        let _ = db.execute(
+            "DELETE FROM daily_app_stats WHERE day=?1 AND exe_name=?2 AND active_seconds=0 AND focused_seconds=0",
+            params![day, old_exe],
+        );
+        let _ = db.execute(
+            "INSERT INTO daily_app_stats(day, exe_name, active_seconds, focused_seconds)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(day, exe_name) DO UPDATE SET
+               active_seconds=active_seconds+excluded.active_seconds,
+               focused_seconds=focused_seconds+excluded.focused_seconds",
+            params![day, new_exe, active, focused],
+        );
+    }
+
+    Json(json!({ "ok": ok, "id": id, "display_name": display_name }))
 }
 
 async fn remove_session(

@@ -183,8 +183,8 @@
               <button id="finishActivityButton" class="finish-activity-btn" type="button">Finish activity</button>
             </div>
             <div id="activityPresets" class="activity-presets" aria-label="Previously used activities" hidden></div>
-            <form id="manualActivityForm" class="clean-form">
-              <input id="manualActivityName" class="clean-input" maxlength="80" placeholder="Name your own activity…" required />
+            <form id="manualActivityForm" class="clean-form" autocomplete="off">
+              <input id="manualActivityName" name="activity_entry_box" type="text" class="clean-input" maxlength="80" placeholder="Name your own activity…" autocomplete="new-password" aria-autocomplete="none" spellcheck="true" required />
               <button id="manualActivityButton" class="primary-btn" type="submit">Start activity</button>
             </form>
           </section>
