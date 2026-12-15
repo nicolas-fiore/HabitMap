@@ -1502,8 +1502,8 @@ html[data-theme] #tab-overview .empty-state {
   background:color-mix(in srgb,var(--surface) 78%,transparent) !important;
 }
 html[data-theme] .sidebar { border-right:1px solid var(--accent) !important; }
-html[data-theme] .sidebar-tracker-shelf { border-color:color-mix(in srgb,var(--line-green) 62%,var(--hairline)) !important; }
-html[data-theme] .sidebar-footer { border-top:1px solid color-mix(in srgb,var(--line-green) 62%,var(--hairline)) !important; }
+html[data-theme] .sidebar-tracker-shelf { border-color:color-mix(in srgb,var(--accent) 45%,var(--hairline)) !important; }
+html[data-theme] .sidebar-footer { border-top:1px solid color-mix(in srgb,var(--accent) 45%,var(--hairline)) !important; }
 html[data-theme] h1 { color:var(--ink) !important; }
 #trackAppsSection #refreshRunningBtn {
   flex:0 0 40px !important;
@@ -2253,6 +2253,11 @@ html[data-mode="dark"] .notebook-page {
 }
 
 /* Contrast fixes across light/dark themes & white/black accents, plus heatmap palette picker. */
+html[data-theme] ::selection {
+  background: var(--accent);
+  color: var(--accent-ink, #171a18);
+}
+
 html[data-theme] .breakdown-name,
 html[data-theme] .session-clock,
 html[data-theme] .session-name,

@@ -762,6 +762,13 @@ function updateLogScopeButtons() {
   document.getElementById("logScopeDayBtn")?.classList.toggle("active", state.sessionsScope === "day");
 }
 
+function resolveEntryColor(exeName, color) {
+  if (!color || color === "#3d7a52" || String(exeName || "").startsWith("manual:")) {
+    return "var(--accent)";
+  }
+  return color;
+}
+
 async function loadBreakdown() {
   const isDay = state.breakdownScope === "day";
   const breakdownUrl = isDay
@@ -794,15 +801,16 @@ async function loadBreakdown() {
     bList.innerHTML = "";
     for (const item of items) {
       const pct = Math.round((item.active_seconds / maxSec) * 100);
+      const swatch = resolveEntryColor(item.exe_name, item.color);
       const el = document.createElement("div");
       el.className = "breakdown-row";
       el.innerHTML = `
         <div class="breakdown-name">
-          <span class="color-dot" style="background:${item.color}"></span>
+          <span class="color-dot" style="background:${swatch}"></span>
           <span>${escapeHtml(item.display_name)}</span>
         </div>
         <div class="bar-track">
-          <div class="bar-fill" style="width:${pct}%;background:${item.color}"></div>
+          <div class="bar-fill" style="width:${pct}%;background:${swatch}"></div>
         </div>
         <div class="breakdown-time">${fmtDuration(item.active_seconds)}</div>
       `;
@@ -931,11 +939,12 @@ async function loadSessionsLog({ force = false, append = false } = {}) {
       const startTime = (s.started_at || "").slice(11, 16);
       const endTime = (s.ended_at || "").slice(11, 16);
       const rate = s.focused_seconds > 0 ? Math.round((s.active_seconds / s.focused_seconds) * 100) : 0;
+      const swatch = resolveEntryColor(s.exe_name, s.color);
       const el = document.createElement("div");
       el.className = "session-row";
       el.innerHTML = `
         <div class="session-left">
-          <span class="color-dot" style="background:${s.color || "#3d7a52"}"></span>
+          <span class="color-dot" style="background:${swatch}"></span>
           <span class="session-clock">${startTime}–${endTime}</span>
           <strong class="session-name">${escapeHtml(s.display_name)}</strong>
           <span class="session-title">${escapeHtml(s.window_title || "")}</span>
@@ -1088,7 +1097,8 @@ async function loadInsights() {
   for (const app of activeApps) {
     const frac = app.active_seconds / totalAct;
     const len = frac * circ;
-    circles += `<circle cx="60" cy="60" r="${r}" fill="none" stroke="${app.color}" stroke-width="18" stroke-dasharray="${len} ${circ - len}" stroke-dashoffset="${-offset}" />`;
+    const swatch = resolveEntryColor(app.exe_name, app.color);
+    circles += `<circle cx="60" cy="60" r="${r}" fill="none" stroke="${swatch}" stroke-width="18" stroke-dasharray="${len} ${circ - len}" stroke-dashoffset="${-offset}" />`;
     offset += len;
   }
   svg.innerHTML = circles;
@@ -1097,10 +1107,11 @@ async function loadInsights() {
     .slice(0, 5)
     .map((app) => {
       const pct = Math.round((app.active_seconds / totalAct) * 100);
+      const swatch = resolveEntryColor(app.exe_name, app.color);
       return `
         <div class="donut-item">
           <div class="donut-item-left">
-            <span class="color-dot" style="background:${app.color}"></span>
+            <span class="color-dot" style="background:${swatch}"></span>
             <span>${escapeHtml(app.display_name)}</span>
           </div>
           <span class="donut-pct">${pct}% · ${fmtShortDuration(app.active_seconds)}</span>
