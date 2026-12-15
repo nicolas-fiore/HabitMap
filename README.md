@@ -25,16 +25,21 @@ The release is not code-signed, so Windows may show a SmartScreen warning (`More
 - Tracks time in the apps you add while they are in focus.
 - Shows a live app timer, dims it when that app is not in focus, and switches to the app currently in focus.
 - Lets you pause app tracking or pause and resume an offline activity such as reading, walking, or sports.
-- Shows your time on a yearly map (sortable by calendar year) and in Insights.
-- Includes a daily ruled notebook for any day on the map, with one-click Markdown export.
+- Shows your time on a yearly map (sortable by calendar year, dynamically scaled to your totals) and in Insights.
+- Shows every recorded day in **Insights → Session log**, grouped by day dividers with search, inline rename, and per-day cleanup.
+- Includes a minimalist quarterly notebook (`Q1`–`Q4` split into week date ranges) for any day on the map, with one-click Markdown export per note or week.
 - Exports sessions and notebook notes as CSV, JSON, or Markdown to a location you choose.
-- Includes themes, accent colors (including the window title bar, logo frame, and scrollbars), and app renaming.
+- Includes 10 light & dark themes (**Grove**, **Paper**, **Dusk**, **Night garden**, **Matcha**, **Terracotta**, **Ocean mist**, **Rose parchment**, **Espresso**, **Midnight slate**), custom accent colors (synced to the Windows title bar, logo frame, and scrollbars), and 12 heatmap color schemes plus a custom 4-stop palette builder.
 
 ### More views
 
-| Trackers & Activity Timer (Paper theme) | Insights & Patterns (Night theme) |
+| Trackers & Activity Timer (Paper) | Insights & Multi-Day Log (Midnight slate) |
 | --- | --- |
-| ![Trackers and Activity Timer in Paper theme](assets/screenshots/trackers-paper.png) | ![Insights view in Night theme](assets/screenshots/insights-night.png) |
+| ![Trackers and Activity Timer in Paper theme](assets/screenshots/trackers-paper.png) | ![Insights and Session Log in Midnight slate theme](assets/screenshots/insights-night.png) |
+
+| Quarterly Notebook (Espresso) | |
+| --- | --- |
+| ![Quarterly Notebook in Espresso theme](assets/screenshots/notebook-espresso.png) | |
 
 HabitMap only tracks the apps you add. Tracking and activity history stay on your PC; there is no account or cloud sync. App data is stored at `%LOCALAPPDATA%\ActiveAppTracker\tracker.db`. The desktop window talks to a local service on your own PC (`127.0.0.1`); it is not a hosted service.
 
