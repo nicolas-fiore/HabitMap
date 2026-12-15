@@ -46,7 +46,18 @@
             <div id="settingsPopover" class="popover hidden">
               <div class="popover-title">Your little settings</div>
               <label class="setting-control">Theme
-                <select id="themeSelect" class="clean-input"><option value="grove">Grove</option><option value="paper">Paper</option><option value="dusk">Dusk</option><option value="night">Night garden</option></select>
+                <select id="themeSelect" class="clean-input">
+                  <option value="grove">Grove</option>
+                  <option value="paper">Paper</option>
+                  <option value="dusk">Dusk</option>
+                  <option value="night">Night garden</option>
+                  <option value="matcha">Matcha</option>
+                  <option value="terracotta">Terracotta</option>
+                  <option value="ocean">Ocean mist</option>
+                  <option value="blossom">Rose parchment</option>
+                  <option value="espresso">Espresso</option>
+                  <option value="midnight">Midnight slate</option>
+                </select>
               </label>
               <label class="setting-control">Accent color
                 <input id="accentColor" type="color" value="#365c48" />
@@ -129,13 +140,13 @@
           <div class="heatmap-foot">
             <span class="foot-hint">Click any day to inspect or open its notebook page</span>
             <div class="legend">
-              <span>0m</span>
-              <span class="cell level-0"></span>
+              <span id="legendMinLabel">0m</span>
+              <span class="cell level-0" title="No activity (0m)"></span>
               <span class="cell level-1"></span>
               <span class="cell level-2"></span>
               <span class="cell level-3"></span>
               <span class="cell level-4"></span>
-              <span>3h+</span>
+              <span id="legendMaxLabel">0m</span>
             </div>
           </div>
 
@@ -248,8 +259,23 @@
           </section>
         </div>
         <section class="section-block insight-log-block">
-          <div class="section-head"><div><h2>Session log</h2><p id="sessionsDayBadge" class="view-sub">Today</p></div><div class="log-tools"><button id="clearDayBtn" class="quiet-danger-btn" title="Remove all logged time for this day">Clear day</button></div></div>
+          <div class="section-head">
+            <div>
+              <h2>Session log</h2>
+              <p id="sessionsDayBadge" class="view-sub">Last 7 days</p>
+            </div>
+            <div class="log-tools">
+              <div class="segmented-text" role="group" aria-label="Session log scope">
+                <button id="logScopeAllBtn" class="seg-link active" type="button">All days</button>
+                <button id="logScopeDayBtn" class="seg-link" type="button">Selected day</button>
+              </div>
+              <input id="sessionSearchInput" type="search" class="clean-input session-search-input" placeholder="Search sessions…" autocomplete="new-password" aria-label="Search sessions" />
+            </div>
+          </div>
           <div id="sessionsList" class="sessions-list"></div>
+          <div id="sessionsLoadMoreWrap" class="sessions-load-more" hidden>
+            <button id="loadEarlierDaysBtn" class="sb-btn" type="button">Load earlier days</button>
+          </div>
         </section>
       </main>
 
@@ -294,25 +320,29 @@
     </div>
   </div>
 
-  <div id="notebookModal" class="notebook-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="notebookDateTitle">
+  <div id="notebookModal" class="notebook-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="notebookSheetTitle">
     <div class="notebook-cover">
       <div class="notebook-spread">
         <aside class="notebook-page notebook-page-left">
-          <div class="notebook-left-top">
-            <span class="notebook-kicker">DAILY NOTEBOOK</span>
-            <h2 id="notebookDateTitle" class="notebook-date-title">Today</h2>
-            <p id="notebookDaySub" class="notebook-day-sub"></p>
-            <div class="notebook-day-nav">
-              <button id="notebookPrevDayBtn" class="sb-btn" type="button" title="Previous day">‹ Prev</button>
-              <button id="notebookTodayBtn" class="sb-btn" type="button" title="Jump to today">Today</button>
-              <button id="notebookNextDayBtn" class="sb-btn" type="button" title="Next day">Next ›</button>
+          <div class="notebook-book-controls">
+            <div class="notebook-year-row">
+              <select id="notebookYearSelect" class="clean-input notebook-year-select" aria-label="Notebook year"></select>
+              <button id="notebookTodayBtn" class="sb-btn notebook-today-btn" type="button" title="Jump to today">Today</button>
             </div>
-            <div id="notebookDayStats" class="notebook-day-stats"></div>
+            <div id="notebookQuarterTabs" class="notebook-quarter-tabs" role="tablist" aria-label="Quarters">
+              <button class="notebook-quarter-tab" type="button" data-quarter="1" role="tab"><span>Q1</span><span class="notebook-quarter-count" hidden>0</span></button>
+              <button class="notebook-quarter-tab" type="button" data-quarter="2" role="tab"><span>Q2</span><span class="notebook-quarter-count" hidden>0</span></button>
+              <button class="notebook-quarter-tab" type="button" data-quarter="3" role="tab"><span>Q3</span><span class="notebook-quarter-count" hidden>0</span></button>
+              <button class="notebook-quarter-tab" type="button" data-quarter="4" role="tab"><span>Q4</span><span class="notebook-quarter-count" hidden>0</span></button>
+            </div>
+            <div class="notebook-filter-row">
+              <div class="segmented-text" role="group" aria-label="Week filter">
+                <button id="notebookAllWeeksBtn" class="seg-link active" type="button">All weeks</button>
+                <button id="notebookWithNotesBtn" class="seg-link" type="button">With notes</button>
+              </div>
+            </div>
           </div>
-          <div class="notebook-index-wrap">
-            <div id="notebookIndexLabel" class="notebook-index-label">Notes this year</div>
-            <div id="notebookIndexList" class="notebook-index-list"></div>
-          </div>
+          <div id="notebookWeeksList" class="notebook-weeks-list"></div>
         </aside>
 
         <div class="notebook-spine" aria-hidden="true">
@@ -321,8 +351,11 @@
 
         <section class="notebook-page notebook-page-right">
           <div class="notebook-sheet-head">
-            <span id="notebookSaveStatus" class="notebook-save-status">Ready</span>
-            <button id="notebookCloseBtn" class="sb-btn notebook-close-btn" type="button" aria-label="Close notebook">Close</button>
+            <h2 id="notebookSheetTitle" class="notebook-sheet-title">Q1 · Mon, Jan 1, 2026</h2>
+            <div class="notebook-sheet-meta">
+              <span id="notebookSaveStatus" class="notebook-save-status">Ready</span>
+              <button id="notebookCloseBtn" class="sb-btn notebook-close-btn" type="button" aria-label="Close notebook">Close</button>
+            </div>
           </div>
           <div class="notebook-ruled-area">
             <textarea id="notebookEditor" class="notebook-editor" placeholder="Write your note for this day…"></textarea>
@@ -332,6 +365,7 @@
             <div class="notebook-foot-right">
               <span id="notebookExportStatus" class="export-status" aria-live="polite"></span>
               <button id="notebookExportBtn" class="sb-btn" type="button">Export note</button>
+              <button id="notebookExportWeekBtn" class="sb-btn" type="button">Export week</button>
               <button id="notebookDoneBtn" class="primary-btn" type="button">Done</button>
             </div>
           </div>

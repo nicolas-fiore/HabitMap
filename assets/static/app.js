@@ -1,4 +1,17 @@
 const PALETTE = ["#488758", "#6da876", "#b8842d", "#4f7d78", "#2d6b36", "#8c9c56"];
+const DARK_THEMES = new Set(["night", "espresso", "midnight"]);
+const THEME_ACCENTS = {
+  grove: "#365c48",
+  paper: "#8a5a2b",
+  dusk: "#6a568a",
+  night: "#68a373",
+  matcha: "#4a7852",
+  terracotta: "#b8583c",
+  ocean: "#2e7382",
+  blossom: "#a64d6e",
+  espresso: "#c98b55",
+  midnight: "#7c8ee6",
+};
 const PRESETS = [
   { exe_name: "code.exe", display_name: "VS Code" },
   { exe_name: "chrome.exe", display_name: "Chrome" },
@@ -30,8 +43,20 @@ const state = {
   selectedDayNote: { day: localTodayStr(), content: "", updated_at: "" },
   notebookOpen: false,
   notebookDay: localTodayStr(),
+  notebookYear: String(new Date().getFullYear()),
+  notebookQuarter: Math.floor(new Date().getMonth() / 3) + 1,
+  notebookFilter: "all",
+  notebookExpandedWeek: "",
+  notebookNotesByDay: new Map(),
   notebookDirty: false,
   notebookTimer: null,
+  sessionsScope: "all",
+  sessionsQuery: "",
+  sessionsItems: [],
+  sessionsHasMore: false,
+  sessionsNextBeforeDay: "",
+  sessionsPaginated: false,
+  sessionsSearchTimer: null,
   paused: false,
   stopped: false,
   liveExe: null,
@@ -57,6 +82,42 @@ function formatLongDay(dayStr) {
   return dt.toLocaleDateString("en-US", {
     weekday: "long",
     month: "long",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+function quarterForDay(dayStr) {
+  const month = Number((dayStr || "").slice(5, 7)) || 1;
+  return Math.floor((month - 1) / 3) + 1;
+}
+
+function mondayOfWeek(dayStr) {
+  const [y, m, d] = dayStr.split("-").map(Number);
+  const dt = new Date(y, (m || 1) - 1, d || 1);
+  const offset = (dt.getDay() + 6) % 7;
+  dt.setDate(dt.getDate() - offset);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+}
+
+function formatShortMonthDay(dayStr) {
+  const [y, m, d] = dayStr.split("-").map(Number);
+  const dt = new Date(y, (m || 1) - 1, d || 1);
+  return dt.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
+
+function formatWeekdayShortDate(dayStr) {
+  const [y, m, d] = dayStr.split("-").map(Number);
+  const dt = new Date(y, (m || 1) - 1, d || 1);
+  return dt.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+}
+
+function formatNotebookSheetDate(dayStr) {
+  const [y, m, d] = dayStr.split("-").map(Number);
+  const dt = new Date(y, (m || 1) - 1, d || 1);
+  return dt.toLocaleDateString("en-US", {
+    weekday: "short",
+    month: "short",
     day: "numeric",
     year: "numeric",
   });
@@ -121,12 +182,43 @@ async function api(url, options = {}) {
   return res.json();
 }
 
-function levelForSeconds(sec) {
-  if (!sec || sec <= 0) return 0;
-  if (sec < 1800) return 1;
-  if (sec < 3600) return 2;
-  if (sec < 10800) return 3;
-  return 4;
+function computeHeatmapScale(days) {
+  const nonZero = days
+    .map((d) => d.active_seconds)
+    .filter((s) => s > 0)
+    .sort((a, b) => a - b);
+  if (nonZero.length === 0) {
+    return {
+      empty: true,
+      max: 0,
+      anchor: 0,
+      t1: 0,
+      t2: 0,
+      t3: 0,
+      levelFor: () => 0,
+    };
+  }
+  const max = nonZero[nonZero.length - 1];
+  let anchor = nonZero.length >= 12 ? nonZero[Math.floor((nonZero.length - 1) * 0.95)] : max;
+  anchor = Math.max(anchor, 1);
+  const t1 = anchor * 0.25;
+  const t2 = anchor * 0.50;
+  const t3 = anchor * 0.75;
+  return {
+    empty: false,
+    max,
+    anchor,
+    t1,
+    t2,
+    t3,
+    levelFor(sec) {
+      if (!sec || sec <= 0) return 0;
+      if (sec < t1) return 1;
+      if (sec < t2) return 2;
+      if (sec < t3) return 3;
+      return 4;
+    },
+  };
 }
 
 function escapeHtml(str) {
@@ -485,6 +577,26 @@ function syncYearSelectors(years) {
     }
     insSelect.value = state.insightsYear;
   }
+  syncNotebookYearSelect();
+}
+
+function syncNotebookYearSelect() {
+  const nbSelect = document.getElementById("notebookYearSelect");
+  if (!nbSelect) return;
+  const yearSet = new Set(state.availableYears.map(String));
+  if (state.notebookYear) yearSet.add(state.notebookYear);
+  const sortedYears = [...yearSet].sort((a, b) => Number(b) - Number(a));
+  nbSelect.innerHTML = "";
+  for (const yr of sortedYears) {
+    const opt = document.createElement("option");
+    opt.value = yr;
+    opt.textContent = yr;
+    nbSelect.appendChild(opt);
+  }
+  if (!yearSet.has(state.notebookYear)) {
+    state.notebookYear = sortedYears[0] || String(new Date().getFullYear());
+  }
+  nbSelect.value = state.notebookYear;
 }
 
 async function loadHeatmap() {
@@ -520,6 +632,30 @@ async function loadHeatmap() {
   grid.innerHTML = "";
   monthsBar.innerHTML = "";
 
+  const scale = computeHeatmapScale(days);
+  const minLabel = document.getElementById("legendMinLabel");
+  const maxLabel = document.getElementById("legendMaxLabel");
+  if (minLabel) minLabel.textContent = "0m";
+  if (maxLabel) {
+    maxLabel.textContent = scale.empty
+      ? "0m"
+      : (scale.max > scale.anchor ? `${fmtShortDuration(scale.anchor)}+` : fmtShortDuration(scale.max));
+  }
+  const legendCells = document.querySelectorAll(".legend .cell");
+  if (legendCells.length >= 5) {
+    legendCells[0].title = "No activity (0m)";
+    if (scale.empty) {
+      for (let i = 1; i <= 4; i++) legendCells[i].title = "No activity yet";
+    } else {
+      legendCells[1].title = `> 0m – ${fmtShortDuration(scale.t1)}`;
+      legendCells[2].title = `${fmtShortDuration(scale.t1)} – ${fmtShortDuration(scale.t2)}`;
+      legendCells[3].title = `${fmtShortDuration(scale.t2)} – ${fmtShortDuration(scale.t3)}`;
+      legendCells[4].title = scale.max > scale.anchor
+        ? `${fmtShortDuration(scale.t3)}+ (peak: ${fmtShortDuration(scale.max)})`
+        : `${fmtShortDuration(scale.t3)} – ${fmtShortDuration(scale.max)}`;
+    }
+  }
+
   if (days.length === 0) return;
 
   const firstWeekday = days[0].weekday;
@@ -547,7 +683,7 @@ async function loadHeatmap() {
 
   for (const item of days) {
     const cell = document.createElement("div");
-    const lvl = levelForSeconds(item.active_seconds);
+    const lvl = scale.levelFor(item.active_seconds);
     const hasNote = state.noteDays.has(item.day);
     cell.className = `cell level-${lvl}${item.day === state.selectedDay ? " selected" : ""}${hasNote ? " has-note" : ""}`;
     cell.addEventListener("mouseenter", (e) => {
@@ -573,7 +709,10 @@ async function loadHeatmap() {
       state.selectedDay = item.day;
       state.breakdownScope = "day";
       updateScopeButtons();
-      await Promise.all([loadHeatmap(), loadBreakdownAndSessions(), loadSelectedDayNote(item.day)]);
+      await Promise.all([loadHeatmap(), loadBreakdown(), loadSelectedDayNote(item.day)]);
+      if (state.activeTab === "insights" && state.sessionsScope === "day") {
+        await loadSessionsLog({ force: true });
+      }
       if (state.notebookOpen) await switchNotebookDay(item.day);
     });
     cell.addEventListener("dblclick", async () => {
@@ -585,7 +724,6 @@ async function loadHeatmap() {
 
   const label = state.selectedDay === todayStr ? `Today (${todayStr})` : state.selectedDay;
   document.getElementById("selectedDayBanner").textContent = label;
-  document.getElementById("sessionsDayBadge").textContent = label;
 }
 
 function updateScopeButtons() {
@@ -593,7 +731,12 @@ function updateScopeButtons() {
   document.getElementById("scope30dBtn").classList.toggle("active", state.breakdownScope === "30d");
 }
 
-async function loadBreakdownAndSessions(force = false) {
+function updateLogScopeButtons() {
+  document.getElementById("logScopeAllBtn")?.classList.toggle("active", state.sessionsScope === "all");
+  document.getElementById("logScopeDayBtn")?.classList.toggle("active", state.sessionsScope === "day");
+}
+
+async function loadBreakdown() {
   const isDay = state.breakdownScope === "day";
   const breakdownUrl = isDay
     ? `/api/breakdown?day=${encodeURIComponent(state.selectedDay)}`
@@ -603,9 +746,8 @@ async function loadBreakdownAndSessions(force = false) {
     : "Time by App (30 Days)";
 
   const todayStr = localTodayStr();
-  const [bData, sData, todayB] = await Promise.all([
+  const [bData, todayB] = await Promise.all([
     api(breakdownUrl),
-    api(`/api/sessions?day=${encodeURIComponent(state.selectedDay)}&limit=50`),
     api(`/api/breakdown?day=${encodeURIComponent(todayStr)}`),
   ]);
 
@@ -641,15 +783,125 @@ async function loadBreakdownAndSessions(force = false) {
       bList.appendChild(el);
     }
   }
+}
 
+async function loadSessionsLog({ force = false, append = false } = {}) {
   const sList = document.getElementById("sessionsList");
-  if (!force && sList.querySelector(".rename-app-form")) return;
-  const sessions = sData.sessions || [];
-  if (sessions.length === 0) {
-    sList.innerHTML = "";
+  const loadMoreWrap = document.getElementById("sessionsLoadMoreWrap");
+  const loadMoreBtn = document.getElementById("loadEarlierDaysBtn");
+  const badge = document.getElementById("sessionsDayBadge");
+  if (!sList) return;
+  if (!force && !append && sList.querySelector(".rename-app-form")) return;
+
+  updateLogScopeButtons();
+
+  const params = new URLSearchParams();
+  if (state.sessionsScope === "day") {
+    params.set("day", state.selectedDay);
   } else {
-    sList.innerHTML = "";
-    for (const s of sessions) {
+    if (state.insightsYear) params.set("year", state.insightsYear);
+    else params.set("days", String(state.insightsDays));
+    params.set("day_limit", "14");
+    if (append && state.sessionsNextBeforeDay) {
+      params.set("before_day", state.sessionsNextBeforeDay);
+    }
+  }
+  const q = state.sessionsQuery.trim();
+  if (q) params.set("q", q);
+
+  if (append && loadMoreBtn) {
+    loadMoreBtn.disabled = true;
+    loadMoreBtn.textContent = "Loading…";
+  }
+
+  let sData;
+  try {
+    sData = await api(`/api/sessions?${params.toString()}`);
+  } finally {
+    if (loadMoreBtn) {
+      loadMoreBtn.disabled = false;
+      loadMoreBtn.textContent = "Load earlier days";
+    }
+  }
+
+  const incoming = sData.sessions || [];
+  if (append) {
+    state.sessionsPaginated = true;
+    const seenIds = new Set(state.sessionsItems.map((item) => item.id));
+    for (const item of incoming) {
+      if (!seenIds.has(item.id)) {
+        state.sessionsItems.push(item);
+        seenIds.add(item.id);
+      }
+    }
+  } else {
+    state.sessionsPaginated = false;
+    state.sessionsItems = incoming;
+  }
+
+  state.sessionsHasMore = Boolean(sData.has_more);
+  state.sessionsNextBeforeDay = sData.next_before_day
+    || (state.sessionsItems.length ? state.sessionsItems[state.sessionsItems.length - 1].day : "");
+
+  const sessions = state.sessionsItems;
+  const byDay = new Map();
+  for (const s of sessions) {
+    const day = s.day || (s.started_at || "").slice(0, 10);
+    if (!day) continue;
+    if (!byDay.has(day)) byDay.set(day, []);
+    byDay.get(day).push(s);
+  }
+  const orderedDays = [...byDay.keys()].sort((a, b) => b.localeCompare(a));
+
+  const todayStr = localTodayStr();
+  if (badge) {
+    const scopeLabel = state.sessionsScope === "day"
+      ? (state.selectedDay === todayStr ? `Today (${state.selectedDay})` : formatNotebookSheetDate(state.selectedDay))
+      : (state.insightsYear ? `${state.insightsYear}` : `Last ${state.insightsDays} days`);
+    const dayWord = orderedDays.length === 1 ? "day" : "days";
+    const sessWord = sessions.length === 1 ? "session" : "sessions";
+    const qNote = q ? ` · matching "${q}"` : "";
+    badge.textContent = sessions.length > 0
+      ? `${scopeLabel} · ${orderedDays.length} ${dayWord}, ${sessions.length} ${sessWord}${qNote}`
+      : `${scopeLabel}${qNote}`;
+  }
+
+  if (loadMoreWrap) {
+    loadMoreWrap.hidden = !(state.sessionsScope === "all" && state.sessionsHasMore);
+  }
+
+  if (orderedDays.length === 0) {
+    sList.innerHTML = `<div class="empty-state">${q ? "No sessions match your search." : "No logged sessions in this range yet."}</div>`;
+    return;
+  }
+
+  sList.innerHTML = "";
+  for (const day of orderedDays) {
+    const daySessions = byDay.get(day) || [];
+    const dayTotalSec = daySessions.reduce((acc, item) => acc + (item.active_seconds || 0), 0);
+
+    const group = document.createElement("div");
+    group.className = "session-day-group";
+
+    const header = document.createElement("div");
+    header.className = "session-day-header";
+    const dayTitle = day === todayStr ? `Today · ${formatLongDay(day)}` : formatLongDay(day);
+    header.innerHTML = `
+      <div class="session-day-header-left">
+        <span class="session-day-title">${escapeHtml(dayTitle)}</span>
+        <span class="session-day-total">${fmtShortDuration(dayTotalSec)}</span>
+      </div>
+      <button class="quiet-danger-btn day-clear-btn" type="button" title="Remove all logged time for ${escapeHtml(day)}">Clear day</button>
+    `;
+    header.querySelector(".day-clear-btn").addEventListener("click", async () => {
+      await api(`/api/stats?day=${encodeURIComponent(day)}`, { method: "DELETE" });
+      await Promise.all([loadHeatmap(), loadBreakdown(), loadInsights()]);
+    });
+    group.appendChild(header);
+
+    const rowsWrap = document.createElement("div");
+    rowsWrap.className = "session-day-rows";
+    for (const s of daySessions) {
       const startTime = (s.started_at || "").slice(11, 16);
       const endTime = (s.ended_at || "").slice(11, 16);
       const rate = s.focused_seconds > 0 ? Math.round((s.active_seconds / s.focused_seconds) * 100) : 0;
@@ -685,7 +937,7 @@ async function loadBreakdownAndSessions(force = false) {
         input.addEventListener("keydown", (event) => {
           if (event.key === "Escape") {
             event.stopPropagation();
-            loadBreakdownAndSessions(true);
+            loadSessionsLog({ force: true });
           }
         });
         form.addEventListener("submit", async (event) => {
@@ -700,19 +952,19 @@ async function loadBreakdownAndSessions(force = false) {
             body: JSON.stringify({ id: s.id, display_name: displayName }),
           });
           if (result.ok) {
-            await Promise.all([loadHeatmap(), loadBreakdownAndSessions(true)]);
-            if (state.activeTab === "insights") await loadInsights();
+            await Promise.all([loadHeatmap(), loadBreakdown(), loadInsights()]);
           }
         });
-        form.querySelector(".rename-cancel").addEventListener("click", () => loadBreakdownAndSessions(true));
+        form.querySelector(".rename-cancel").addEventListener("click", () => loadSessionsLog({ force: true }));
       });
       el.querySelector(".del-session-btn").addEventListener("click", async () => {
         await api(`/api/sessions?id=${encodeURIComponent(s.id)}`, { method: "DELETE" });
-        await Promise.all([loadHeatmap(), loadBreakdownAndSessions(true)]);
-        if (state.activeTab === "insights") await loadInsights();
+        await Promise.all([loadHeatmap(), loadBreakdown(), loadInsights()]);
       });
-      sList.appendChild(el);
+      rowsWrap.appendChild(el);
     }
+    group.appendChild(rowsWrap);
+    sList.appendChild(group);
   }
 }
 
@@ -720,7 +972,10 @@ async function loadInsights() {
   const query = state.insightsYear
     ? `year=${encodeURIComponent(state.insightsYear)}`
     : `days=${state.insightsDays}`;
-  const data = await api(`/api/insights?${query}`);
+  const [data] = await Promise.all([
+    api(`/api/insights?${query}`),
+    loadSessionsLog({ force: true }),
+  ]);
   if (Array.isArray(data.available_years)) {
     syncYearSelectors(data.available_years);
   }
@@ -879,8 +1134,13 @@ async function flushNotebookSave() {
     body: JSON.stringify({ day, content }),
   });
   state.notebookDirty = false;
-  if (content.trim()) state.noteDays.add(day);
-  else state.noteDays.delete(day);
+  if (content.trim()) {
+    state.noteDays.add(day);
+    state.notebookNotesByDay.set(day, result.content ?? content);
+  } else {
+    state.noteDays.delete(day);
+    state.notebookNotesByDay.delete(day);
+  }
   if (day === state.selectedDay) {
     state.selectedDayNote = {
       day,
@@ -890,39 +1150,151 @@ async function flushNotebookSave() {
     paintSelectedDayNoteCard();
   }
   if (saveStatus) saveStatus.textContent = content.trim() ? "Saved" : "Cleared";
-  await Promise.all([loadHeatmap(), loadNotebookIndex(day.slice(0, 4))]);
+  await Promise.all([loadHeatmap(), loadNotebookIndex(state.notebookYear)]);
 }
 
-async function loadNotebookIndex(yearStr) {
-  const list = document.getElementById("notebookIndexList");
-  const heading = document.getElementById("notebookIndexLabel");
-  if (!list || !heading) return;
-  heading.textContent = `Notes in ${yearStr}`;
-  const data = await api(`/api/notes?year=${encodeURIComponent(yearStr)}`);
-  const notes = data.notes || [];
+function getQuarterWeeks(yearNum, quarterNum) {
+  const startMonth = (quarterNum - 1) * 3;
+  const qStart = new Date(yearNum, startMonth, 1);
+  const qEnd = new Date(yearNum, startMonth + 3, 0);
+  const offset = (qStart.getDay() + 6) % 7;
+  const cur = new Date(yearNum, startMonth, 1 - offset);
+  const weeks = [];
+  while (cur <= qEnd) {
+    const days = [];
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate() + i);
+      days.push(
+        `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
+      );
+    }
+    const weekStartStr = days[0];
+    const weekEndStr = days[6];
+    weeks.push({
+      weekStartStr,
+      weekEndStr,
+      label: `${formatShortMonthDay(weekStartStr)} – ${formatShortMonthDay(weekEndStr)}`,
+      days,
+    });
+    cur.setDate(cur.getDate() + 7);
+  }
+  return weeks.reverse();
+}
+
+function renderNotebookBook() {
+  const list = document.getElementById("notebookWeeksList");
+  if (!list) return;
+
+  const yearStr = state.notebookYear;
+  const quarterCounts = [0, 0, 0, 0];
+  for (const [day, content] of state.notebookNotesByDay.entries()) {
+    if (day.startsWith(`${yearStr}-`) && (content || "").trim()) {
+      const q = quarterForDay(day);
+      quarterCounts[q - 1] += 1;
+    }
+  }
+
+  document.querySelectorAll(".notebook-quarter-tab").forEach((tab) => {
+    const q = Number(tab.dataset.quarter);
+    tab.classList.toggle("active", q === state.notebookQuarter);
+    const pill = tab.querySelector(".notebook-quarter-count");
+    if (pill) {
+      const count = quarterCounts[q - 1] || 0;
+      pill.textContent = String(count);
+      pill.hidden = count === 0;
+    }
+  });
+
+  document.getElementById("notebookAllWeeksBtn")?.classList.toggle("active", state.notebookFilter === "all");
+  document.getElementById("notebookWithNotesBtn")?.classList.toggle("active", state.notebookFilter === "notes");
+
+  const weeks = getQuarterWeeks(Number(yearStr), state.notebookQuarter);
+  const visibleWeeks = weeks.filter((week) => {
+    if (state.notebookFilter !== "notes") return true;
+    return week.days.some((d) => (state.notebookNotesByDay.get(d) || "").trim() !== "");
+  });
+
   list.innerHTML = "";
-  if (!notes.length) {
+  if (visibleWeeks.length === 0) {
     const empty = document.createElement("div");
     empty.className = "sidebar-empty";
-    empty.textContent = `No saved notes in ${yearStr} yet.`;
+    empty.textContent = `No saved notes in Q${state.notebookQuarter} ${yearStr} yet.`;
     list.appendChild(empty);
     return;
   }
-  for (const item of notes) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = `notebook-index-item${item.day === state.notebookDay ? " active" : ""}`;
-    const snippet = (item.content || "").trim().replace(/\s+/g, " ");
-    btn.innerHTML = `<strong>${escapeHtml(item.day)}</strong><span>${escapeHtml(snippet)}</span>`;
-    btn.addEventListener("click", async () => {
-      state.selectedDay = item.day;
-      state.breakdownScope = "day";
-      updateScopeButtons();
-      await switchNotebookDay(item.day);
-      await Promise.all([loadHeatmap(), loadBreakdownAndSessions(), loadSelectedDayNote(item.day)]);
+
+  for (const week of visibleWeeks) {
+    const noteCount = week.days.reduce(
+      (acc, d) => acc + ((state.notebookNotesByDay.get(d) || "").trim() ? 1 : 0),
+      0
+    );
+    const isExpanded = week.weekStartStr === state.notebookExpandedWeek;
+    const card = document.createElement("div");
+    card.className = `notebook-week-card${noteCount > 0 ? " has-notes" : " is-empty"}${isExpanded ? " is-expanded" : ""}`;
+
+    const headBtn = document.createElement("button");
+    headBtn.type = "button";
+    headBtn.className = "notebook-week-head";
+    headBtn.setAttribute("aria-expanded", String(isExpanded));
+    headBtn.innerHTML = `
+      <span class="notebook-week-range">${escapeHtml(week.label)}</span>
+      <span class="notebook-week-pill">${noteCount} ${noteCount === 1 ? "note" : "notes"}</span>
+    `;
+    headBtn.addEventListener("click", () => {
+      state.notebookExpandedWeek = isExpanded ? "" : week.weekStartStr;
+      renderNotebookBook();
     });
-    list.appendChild(btn);
+    card.appendChild(headBtn);
+
+    if (isExpanded) {
+      const daysWrap = document.createElement("div");
+      daysWrap.className = "notebook-week-days";
+      for (const day of week.days) {
+        const noteText = (state.notebookNotesByDay.get(day) || "").trim();
+        const hasNote = noteText.length > 0;
+        const snippet = hasNote ? noteText.replace(/\s+/g, " ") : "";
+        const dayBtn = document.createElement("button");
+        dayBtn.type = "button";
+        dayBtn.className = `notebook-day-row${hasNote ? " has-note" : ""}${day === state.notebookDay ? " active" : ""}`;
+        dayBtn.innerHTML = `
+          <div class="notebook-day-row-top">
+            <span class="notebook-day-label">${escapeHtml(formatWeekdayShortDate(day))}</span>
+            ${hasNote ? '<span class="notebook-day-bookmark" aria-hidden="true"></span>' : ""}
+          </div>
+          ${hasNote ? `<span class="notebook-day-preview">${escapeHtml(snippet)}</span>` : ""}
+        `;
+        dayBtn.addEventListener("click", async () => {
+          state.selectedDay = day;
+          state.breakdownScope = "day";
+          updateScopeButtons();
+          await switchNotebookDay(day);
+          await Promise.all([loadHeatmap(), loadBreakdown(), loadSelectedDayNote(day)]);
+          if (state.activeTab === "insights" && state.sessionsScope === "day") {
+            await loadSessionsLog({ force: true });
+          }
+        });
+        daysWrap.appendChild(dayBtn);
+      }
+      card.appendChild(daysWrap);
+    }
+
+    list.appendChild(card);
   }
+}
+
+async function loadNotebookIndex(yearStr) {
+  state.notebookYear = String(yearStr);
+  syncNotebookYearSelect();
+  const data = await api(`/api/notes?year=${encodeURIComponent(yearStr)}`);
+  const notes = data.notes || [];
+  const notesMap = new Map();
+  for (const item of notes) {
+    if ((item.content || "").trim()) {
+      notesMap.set(item.day, item.content);
+    }
+  }
+  state.notebookNotesByDay = notesMap;
+  renderNotebookBook();
 }
 
 async function switchNotebookDay(day) {
@@ -930,39 +1302,30 @@ async function switchNotebookDay(day) {
     await flushNotebookSave();
   }
   state.notebookDay = day;
+  state.notebookYear = day.slice(0, 4);
+  state.notebookQuarter = quarterForDay(day);
+  state.notebookExpandedWeek = mondayOfWeek(day);
   state.notebookDirty = false;
+  syncNotebookYearSelect();
+
   const editor = document.getElementById("notebookEditor");
-  const titleEl = document.getElementById("notebookDateTitle");
-  const subEl = document.getElementById("notebookDaySub");
-  const statsEl = document.getElementById("notebookDayStats");
+  const titleEl = document.getElementById("notebookSheetTitle");
   const saveStatus = document.getElementById("notebookSaveStatus");
   const exportStatus = document.getElementById("notebookExportStatus");
   if (exportStatus) exportStatus.textContent = "";
 
-  const todayStr = localTodayStr();
-  if (titleEl) titleEl.textContent = day === todayStr ? "Today" : day;
-  if (subEl) subEl.textContent = formatLongDay(day);
+  if (titleEl) {
+    titleEl.textContent = `Q${state.notebookQuarter} · ${formatNotebookSheetDate(day)}`;
+  }
   if (saveStatus) saveStatus.textContent = "Loading…";
 
-  const [noteData, dayB] = await Promise.all([
-    api(`/api/notes?day=${encodeURIComponent(day)}`),
-    api(`/api/breakdown?day=${encodeURIComponent(day)}`),
-  ]);
-
+  const noteData = await api(`/api/notes?day=${encodeURIComponent(day)}`);
   if (editor) editor.value = noteData.content || "";
   if (saveStatus) saveStatus.textContent = (noteData.content || "").trim() ? "Saved" : "Blank page";
 
-  if (statsEl) {
-    const items = dayB.items || [];
-    const totalSec = items.reduce((acc, item) => acc + (item.active_seconds || 0), 0);
-    if (totalSec > 0) {
-      const top = items.slice(0, 3).map((item) => `${item.display_name} (${fmtShortDuration(item.active_seconds)})`).join(" · ");
-      statsEl.innerHTML = `<strong>${fmtDuration(totalSec)} tracked</strong><br/>${escapeHtml(top)}`;
-    } else {
-      statsEl.textContent = "No tracked time logged on this day.";
-    }
-  }
-  await loadNotebookIndex(day.slice(0, 4));
+  await loadNotebookIndex(state.notebookYear);
+  const activeDayEl = document.querySelector("#notebookWeeksList .notebook-day-row.active");
+  activeDayEl?.scrollIntoView({ block: "nearest" });
 }
 
 async function openNotebook(day = state.selectedDay) {
@@ -993,12 +1356,47 @@ async function exportSingleNote(day, content, statusEl = null) {
   }
 }
 
+async function exportWeekNotes(statusEl = null) {
+  const weekMonday = state.notebookExpandedWeek || mondayOfWeek(state.notebookDay);
+  const weekDays = Array.from({ length: 7 }, (_, i) => shiftDay(weekMonday, i));
+  const years = [...new Set(weekDays.map((d) => d.slice(0, 4)))];
+  const notesByDay = new Map(state.notebookNotesByDay);
+  const extraYears = years.filter((yr) => yr !== state.notebookYear);
+  if (extraYears.length > 0) {
+    const responses = await Promise.all(extraYears.map((yr) => api(`/api/notes?year=${encodeURIComponent(yr)}`)));
+    for (const res of responses) {
+      for (const n of res.notes || []) {
+        if ((n.content || "").trim()) notesByDay.set(n.day, n.content);
+      }
+    }
+  }
+  const entries = weekDays
+    .map((day) => ({ day, content: (notesByDay.get(day) || "").trimEnd() }))
+    .filter((item) => item.content.trim().length > 0);
+  if (entries.length === 0) {
+    if (statusEl) statusEl.textContent = "No notes in this week.";
+    return;
+  }
+  const weekRangeLabel = `${formatShortMonthDay(weekDays[0])} – ${formatShortMonthDay(weekDays[6])}, ${weekDays[6].slice(0, 4)}`;
+  const md = [
+    `# HabitMap Weekly Notes — ${weekRangeLabel}`,
+    "",
+    ...entries.flatMap((entry) => [`## ${formatLongDay(entry.day)} (${entry.day})`, "", entry.content, ""]),
+  ].join("\n");
+  try {
+    await saveTextFile(`habitmap-week-${weekMonday}.md`, md, "text/markdown;charset=utf-8", ".md", "Markdown Notes");
+    if (statusEl) statusEl.textContent = `${entries.length} ${entries.length === 1 ? "note" : "notes"} exported`;
+  } catch (error) {
+    if (statusEl) statusEl.textContent = error?.name === "AbortError" ? "Export cancelled." : "Export failed.";
+  }
+}
+
 async function refreshAll() {
   await Promise.all([
     loadStatus(),
     loadTrackedApps(true),
     loadHeatmap(),
-    loadBreakdownAndSessions(true),
+    loadBreakdown(),
     loadSelectedDayNote(state.selectedDay),
   ]);
   await loadRunningApps();
@@ -1063,6 +1461,7 @@ function applyAppearance(settings = readAppearance()) {
   const channels = [0, 2, 4].map((i) => parseInt(rgb.slice(i, i + 2), 16));
   const accentInk = channels[0] * 0.299 + channels[1] * 0.587 + channels[2] * 0.114 > 160 ? "#1c211d" : "#ffffff";
   document.documentElement.dataset.theme = settings.theme;
+  document.documentElement.dataset.mode = DARK_THEMES.has(settings.theme) ? "dark" : "light";
   document.documentElement.style.setProperty("--accent", settings.accent);
   document.documentElement.style.setProperty("--accent-ink", accentInk);
   document.documentElement.style.setProperty("--accent-soft", `color-mix(in srgb, ${settings.accent} 14%, transparent)`);
@@ -1085,7 +1484,13 @@ function saveAppearance(immediate = true) {
 const initialAppearance = readAppearance();
 applyAppearance(initialAppearance);
 syncAppearanceToHost(initialAppearance, true);
-document.getElementById("themeSelect").addEventListener("change", () => saveAppearance(true));
+document.getElementById("themeSelect").addEventListener("change", (e) => {
+  const defaultAccent = THEME_ACCENTS[e.target.value];
+  if (defaultAccent) {
+    document.getElementById("accentColor").value = defaultAccent;
+  }
+  saveAppearance(true);
+});
 document.getElementById("accentColor").addEventListener("input", () => saveAppearance(false));
 document.getElementById("accentColor").addEventListener("change", () => saveAppearance(true));
 const activityHistoryKey = "habitmap-manual-activities";
@@ -1173,13 +1578,13 @@ document.getElementById("runningSearchInput").addEventListener("input", (e) => {
 document.getElementById("scopeDayBtn").addEventListener("click", async () => {
   state.breakdownScope = "day";
   updateScopeButtons();
-  await loadBreakdownAndSessions();
+  await loadBreakdown();
 });
 
 document.getElementById("scope30dBtn").addEventListener("click", async () => {
   state.breakdownScope = "30d";
   updateScopeButtons();
-  await loadBreakdownAndSessions();
+  await loadBreakdown();
 });
 
 document.getElementById("manualAddForm").addEventListener("submit", async (e) => {
@@ -1207,9 +1612,26 @@ document.getElementById("browserTabForm").addEventListener("submit", async (e) =
   keywordInput.value = "";
 });
 
-document.getElementById("clearDayBtn").addEventListener("click", async () => {
-  await api(`/api/stats?day=${encodeURIComponent(state.selectedDay)}`, { method: "DELETE" });
-  await Promise.all([loadHeatmap(), loadBreakdownAndSessions()]);
+document.getElementById("logScopeAllBtn")?.addEventListener("click", async () => {
+  state.sessionsScope = "all";
+  state.sessionsNextBeforeDay = "";
+  await loadSessionsLog({ force: true });
+});
+document.getElementById("logScopeDayBtn")?.addEventListener("click", async () => {
+  state.sessionsScope = "day";
+  state.sessionsNextBeforeDay = "";
+  await loadSessionsLog({ force: true });
+});
+document.getElementById("sessionSearchInput")?.addEventListener("input", (e) => {
+  state.sessionsQuery = e.target.value;
+  clearTimeout(state.sessionsSearchTimer);
+  state.sessionsSearchTimer = setTimeout(() => {
+    state.sessionsNextBeforeDay = "";
+    loadSessionsLog({ force: true });
+  }, 200);
+});
+document.getElementById("loadEarlierDaysBtn")?.addEventListener("click", async () => {
+  await loadSessionsLog({ append: true });
 });
 
 document.getElementById("heatmapYearSelect")?.addEventListener("change", async (e) => {
@@ -1237,13 +1659,30 @@ document.getElementById("notebookModal")?.addEventListener("click", (e) => {
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && state.notebookOpen) closeNotebook();
 });
-document.getElementById("notebookPrevDayBtn")?.addEventListener("click", async () => {
-  const prev = shiftDay(state.notebookDay, -1);
-  state.selectedDay = prev;
-  state.breakdownScope = "day";
-  updateScopeButtons();
-  await switchNotebookDay(prev);
-  await Promise.all([loadHeatmap(), loadBreakdownAndSessions(), loadSelectedDayNote(prev)]);
+document.getElementById("notebookYearSelect")?.addEventListener("change", async (e) => {
+  state.notebookYear = e.target.value;
+  state.notebookExpandedWeek = "";
+  await loadNotebookIndex(state.notebookYear);
+});
+document.querySelectorAll(".notebook-quarter-tab").forEach((tab) => {
+  tab.addEventListener("click", () => {
+    state.notebookQuarter = Number(tab.dataset.quarter);
+    const weeks = getQuarterWeeks(Number(state.notebookYear), state.notebookQuarter);
+    const containsExpanded = weeks.some((w) => w.weekStartStr === state.notebookExpandedWeek);
+    if (!containsExpanded) {
+      const firstWithNotes = weeks.find((w) => w.days.some((d) => (state.notebookNotesByDay.get(d) || "").trim()));
+      state.notebookExpandedWeek = (firstWithNotes || weeks[0])?.weekStartStr || "";
+    }
+    renderNotebookBook();
+  });
+});
+document.getElementById("notebookAllWeeksBtn")?.addEventListener("click", () => {
+  state.notebookFilter = "all";
+  renderNotebookBook();
+});
+document.getElementById("notebookWithNotesBtn")?.addEventListener("click", () => {
+  state.notebookFilter = "notes";
+  renderNotebookBook();
 });
 document.getElementById("notebookTodayBtn")?.addEventListener("click", async () => {
   const today = localTodayStr();
@@ -1251,15 +1690,10 @@ document.getElementById("notebookTodayBtn")?.addEventListener("click", async () 
   state.breakdownScope = "day";
   updateScopeButtons();
   await switchNotebookDay(today);
-  await Promise.all([loadHeatmap(), loadBreakdownAndSessions(), loadSelectedDayNote(today)]);
-});
-document.getElementById("notebookNextDayBtn")?.addEventListener("click", async () => {
-  const next = shiftDay(state.notebookDay, 1);
-  state.selectedDay = next;
-  state.breakdownScope = "day";
-  updateScopeButtons();
-  await switchNotebookDay(next);
-  await Promise.all([loadHeatmap(), loadBreakdownAndSessions(), loadSelectedDayNote(next)]);
+  await Promise.all([loadHeatmap(), loadBreakdown(), loadSelectedDayNote(today)]);
+  if (state.activeTab === "insights" && state.sessionsScope === "day") {
+    await loadSessionsLog({ force: true });
+  }
 });
 document.getElementById("notebookEditor")?.addEventListener("input", () => {
   state.notebookDirty = true;
@@ -1284,6 +1718,11 @@ document.getElementById("notebookExportBtn")?.addEventListener("click", async ()
     return;
   }
   await exportSingleNote(state.notebookDay, text, statusEl);
+});
+document.getElementById("notebookExportWeekBtn")?.addEventListener("click", async () => {
+  await flushNotebookSave();
+  const statusEl = document.getElementById("notebookExportStatus");
+  await exportWeekNotes(statusEl);
 });
 
 document.getElementById("exportActivityBtn").addEventListener("click", async () => {
@@ -1429,7 +1868,8 @@ document.getElementById("finishActivityButton").addEventListener("click", async 
   finishButton.textContent = "Finish activity";
   renderActivityHistory();
   activityReadout.textContent = `${name} logged`;
-  await Promise.all([loadHeatmap(), loadBreakdownAndSessions()]);
+  await Promise.all([loadHeatmap(), loadBreakdown()]);
+  if (state.activeTab === "insights") await loadInsights();
 });
 function checkDayRollover() {
   const nowToday = localTodayStr();
@@ -1453,7 +1893,10 @@ setInterval(() => {
   if (state.stopped) return;
   if (!checkDayRollover()) {
     loadHeatmap();
-    loadBreakdownAndSessions();
+    loadBreakdown();
+    if (state.activeTab === "insights" && !state.sessionsPaginated) {
+      loadSessionsLog();
+    }
   }
 }, 5000);
 

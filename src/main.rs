@@ -252,6 +252,12 @@ fn apply_window_style(window: &tao::window::Window, theme: &str, accent: &str) {
         "paper" => ((242, 235, 220), (53, 47, 38), 0i32),
         "dusk" => ((232, 229, 239), (51, 47, 64), 0i32),
         "night" => ((29, 35, 31), (237, 240, 232), 1i32),
+        "matcha" => ((239, 243, 234), (31, 43, 33), 0i32),
+        "terracotta" => ((245, 235, 228), (56, 38, 32), 0i32),
+        "ocean" => ((227, 238, 240), (29, 46, 51), 0i32),
+        "blossom" => ((246, 236, 240), (54, 36, 45), 0i32),
+        "espresso" => ((31, 25, 22), (242, 233, 225), 1i32),
+        "midnight" => ((23, 25, 35), (232, 234, 244), 1i32),
         _ => ((238, 232, 244), (41, 37, 54), 0i32),
     };
     let accent_rgb = parse_hex_rgb(accent).unwrap_or((54, 92, 72));
@@ -1171,23 +1177,144 @@ async fn sessions(
     State(state): State<AppState>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Json<Value> {
-    let day = query
+    use rusqlite::types::Value as SqlValue;
+
+    let exact_day = query
         .get("day")
-        .cloned()
-        .unwrap_or_else(|| Local::now().format("%Y-%m-%d").to_string());
-    let limit = query
-        .get("limit")
-        .and_then(|v| v.parse::<u32>().ok())
-        .unwrap_or(50)
-        .clamp(1, 500);
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let year_opt = query
+        .get("year")
+        .and_then(|s| s.parse::<i32>().ok())
+        .filter(|y| (2000..=2100).contains(y));
+    let days_opt = query
+        .get("days")
+        .and_then(|s| s.parse::<i64>().ok())
+        .map(|d| d.clamp(1, 3650));
+    let q_lower = query
+        .get("q")
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+    let day_limit = query
+        .get("day_limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(14)
+        .clamp(1, 90);
+    let before_day = query
+        .get("before_day")
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+
+    let (start_day, end_day): (Option<String>, Option<String>) = if exact_day.is_some() {
+        (None, None)
+    } else if let Some(year) = year_opt {
+        (
+            Some(format!("{year:04}-01-01")),
+            Some(format!("{year:04}-12-31")),
+        )
+    } else {
+        let days = days_opt.unwrap_or(365);
+        let today = Local::now().date_naive();
+        (
+            Some((today - ChronoDuration::days(days - 1)).format("%Y-%m-%d").to_string()),
+            Some(today.format("%Y-%m-%d").to_string()),
+        )
+    };
+
     let db = state.db.lock().unwrap();
     let colors = app_summaries(&db);
-    let mut values = Vec::new();
-    if let Ok(mut stmt) = db.prepare(
+
+    let mut day_clauses: Vec<&str> = Vec::new();
+    let mut day_params: Vec<SqlValue> = Vec::new();
+    if let Some(day) = exact_day.as_ref() {
+        day_clauses.push("day = ?");
+        day_params.push(SqlValue::Text(day.clone()));
+    }
+    if let Some(start) = start_day.as_ref() {
+        day_clauses.push("day >= ?");
+        day_params.push(SqlValue::Text(start.clone()));
+    }
+    if let Some(end) = end_day.as_ref() {
+        day_clauses.push("day <= ?");
+        day_params.push(SqlValue::Text(end.clone()));
+    }
+    if let Some(before) = before_day.as_ref() {
+        day_clauses.push("day < ?");
+        day_params.push(SqlValue::Text(before.clone()));
+    }
+    if let Some(q) = q_lower.as_ref() {
+        day_clauses.push(
+            "(INSTR(LOWER(display_name), ?) > 0 OR INSTR(LOWER(window_title), ?) > 0 OR INSTR(LOWER(exe_name), ?) > 0)",
+        );
+        day_params.push(SqlValue::Text(q.clone()));
+        day_params.push(SqlValue::Text(q.clone()));
+        day_params.push(SqlValue::Text(q.clone()));
+    }
+    let day_where = if day_clauses.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", day_clauses.join(" AND "))
+    };
+    let days_sql = format!(
+        "SELECT DISTINCT day FROM activity_sessions {day_where} ORDER BY day DESC LIMIT ?"
+    );
+    day_params.push(SqlValue::Integer((day_limit + 1) as i64));
+
+    let mut days_found: Vec<String> = Vec::new();
+    if let Ok(mut stmt) = db.prepare(&days_sql) {
+        if let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(day_params.iter()), |row| {
+            row.get::<_, String>(0)
+        }) {
+            days_found.extend(rows.flatten());
+        }
+    }
+
+    let has_more = days_found.len() > day_limit;
+    if has_more {
+        days_found.truncate(day_limit);
+    }
+    let next_before_day = if has_more {
+        days_found.last().cloned()
+    } else {
+        None
+    };
+
+    if days_found.is_empty() {
+        return Json(json!({
+            "sessions": [],
+            "day_summaries": [],
+            "has_more": false,
+            "next_before_day": null
+        }));
+    }
+
+    let max_day = days_found.first().cloned().unwrap_or_default();
+    let min_day = days_found.last().cloned().unwrap_or_default();
+
+    let mut sess_clauses: Vec<&str> = vec!["day >= ?", "day <= ?"];
+    let mut sess_params: Vec<SqlValue> = vec![SqlValue::Text(min_day), SqlValue::Text(max_day)];
+    if let Some(day) = exact_day.as_ref() {
+        sess_clauses.push("day = ?");
+        sess_params.push(SqlValue::Text(day.clone()));
+    }
+    if let Some(q) = q_lower.as_ref() {
+        sess_clauses.push(
+            "(INSTR(LOWER(display_name), ?) > 0 OR INSTR(LOWER(window_title), ?) > 0 OR INSTR(LOWER(exe_name), ?) > 0)",
+        );
+        sess_params.push(SqlValue::Text(q.clone()));
+        sess_params.push(SqlValue::Text(q.clone()));
+        sess_params.push(SqlValue::Text(q.clone()));
+    }
+    let sess_sql = format!(
         "SELECT id, exe_name, display_name, window_title, started_at, ended_at, day, active_seconds, focused_seconds
-         FROM activity_sessions WHERE day=?1 ORDER BY started_at DESC LIMIT ?2",
-    ) {
-        if let Ok(rows) = stmt.query_map(params![day, limit], |row| {
+         FROM activity_sessions WHERE {} ORDER BY day DESC, started_at DESC",
+        sess_clauses.join(" AND ")
+    );
+
+    let mut values = Vec::new();
+    let mut day_totals: HashMap<String, (u64, u64, u64)> = HashMap::new();
+    if let Ok(mut stmt) = db.prepare(&sess_sql) {
+        if let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(sess_params.iter()), |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
@@ -1201,6 +1328,11 @@ async fn sessions(
             ))
         }) {
             for row in rows.flatten() {
+                let entry = day_totals.entry(row.6.clone()).or_insert((0, 0, 0));
+                entry.0 += row.7;
+                entry.1 += row.8;
+                entry.2 += 1;
+
                 let summary = colors.get(&row.1.to_lowercase());
                 values.push(json!({
                     "id": row.0,
@@ -1217,7 +1349,26 @@ async fn sessions(
             }
         }
     }
-    Json(json!({ "sessions": values }))
+
+    let summaries: Vec<Value> = days_found
+        .iter()
+        .map(|day| {
+            let (active, focused, count) = day_totals.get(day).copied().unwrap_or((0, 0, 0));
+            json!({
+                "day": day,
+                "active_seconds": active,
+                "focused_seconds": focused,
+                "session_count": count
+            })
+        })
+        .collect();
+
+    Json(json!({
+        "sessions": values,
+        "day_summaries": summaries,
+        "has_more": has_more,
+        "next_before_day": next_before_day
+    }))
 }
 
 async fn export_activity(
