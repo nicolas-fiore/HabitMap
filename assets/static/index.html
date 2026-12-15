@@ -62,6 +62,38 @@
               <label class="setting-control">Accent color
                 <input id="accentColor" type="color" value="#365c48" />
               </label>
+              <label class="setting-control">Heatmap colors
+                <select id="heatmapSchemeSelect" class="clean-input">
+                  <option value="accent">Match accent</option>
+                  <option value="forest">Forest</option>
+                  <option value="matcha">Matcha</option>
+                  <option value="ocean">Ocean</option>
+                  <option value="sunset">Sunset</option>
+                  <option value="berry">Berry</option>
+                  <option value="lavender">Lavender</option>
+                  <option value="citrus">Citrus</option>
+                  <option value="autumn">Autumn</option>
+                  <option value="blossom">Cherry blossom</option>
+                  <option value="aurora">Aurora</option>
+                  <option value="monochrome">Monochrome</option>
+                  <option value="custom">Make your own…</option>
+                </select>
+              </label>
+              <div id="heatmapSchemePreview" class="heatmap-scheme-preview" aria-hidden="true">
+                <span class="scheme-dot level-1"></span>
+                <span class="scheme-dot level-2"></span>
+                <span class="scheme-dot level-3"></span>
+                <span class="scheme-dot level-4"></span>
+              </div>
+              <div id="customHeatmapWrap" class="custom-heatmap-wrap" hidden>
+                <span class="popover-sub">Low → high intensity colors:</span>
+                <div class="custom-heatmap-stops">
+                  <input type="color" id="hmCustom1" aria-label="Heatmap level 1 color" value="#c2dec3" />
+                  <input type="color" id="hmCustom2" aria-label="Heatmap level 2 color" value="#8bc28e" />
+                  <input type="color" id="hmCustom3" aria-label="Heatmap level 3 color" value="#559c5b" />
+                  <input type="color" id="hmCustom4" aria-label="Heatmap level 4 color" value="#2d6b36" />
+                </div>
+              </div>
               <div class="settings-export">
                 <div class="popover-title">Export activity</div>
                 <p class="popover-sub">Take your sessions with you.</p>

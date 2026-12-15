@@ -12,6 +12,32 @@ const THEME_ACCENTS = {
   espresso: "#c98b55",
   midnight: "#7c8ee6",
 };
+const THEME_SURFACES = {
+  grove: { surface: "#f7f3fa", ink: "#292536" },
+  paper: { surface: "#fbf7ed", ink: "#352f26" },
+  dusk: { surface: "#f6f3f8", ink: "#332f40" },
+  night: { surface: "#2b342d", ink: "#edf0e8" },
+  matcha: { surface: "#f8faf4", ink: "#1f2b21" },
+  terracotta: { surface: "#fcf6f1", ink: "#382620" },
+  ocean: { surface: "#f3f9fa", ink: "#1d2e33" },
+  blossom: { surface: "#fdf7f9", ink: "#36242d" },
+  espresso: { surface: "#302722", ink: "#f2e9e1" },
+  midnight: { surface: "#242838", ink: "#e8eaf4" },
+};
+const HEATMAP_SCHEMES = {
+  forest: ["#c2dec3", "#8bc28e", "#559c5b", "#2d6b36"],
+  matcha: ["#d6e6c5", "#a8cc8c", "#6da352", "#38692c"],
+  ocean: ["#bfe5ec", "#7bc6d4", "#3696a8", "#165c6b"],
+  sunset: ["#f6dc9c", "#f0a763", "#dc6a48", "#a62b38"],
+  berry: ["#f2c5d8", "#dc82ac", "#ad467b", "#6e1d4a"],
+  lavender: ["#ded3f6", "#b49be8", "#845ec9", "#502f94"],
+  citrus: ["#f5e99b", "#eec057", "#e0822d", "#b34712"],
+  autumn: ["#ecd4a6", "#d9a15b", "#b86132", "#78331a"],
+  blossom: ["#f9d5e2", "#ed9cb8", "#d65c8a", "#9c2a56"],
+  aurora: ["#a8e6cf", "#58c7d4", "#4a7ae0", "#6b45b8"],
+  monochrome: ["#d3d6dc", "#9ea5b0", "#646c78", "#282c34"],
+  monochromeDark: ["#4a505e", "#767f92", "#adb6c7", "#eef1f7"],
+};
 const PRESETS = [
   { exe_name: "code.exe", display_name: "VS Code" },
   { exe_name: "chrome.exe", display_name: "Chrome" },
@@ -1439,11 +1465,79 @@ document.getElementById("pauseBtn").addEventListener("click", async () => {
   await loadStatus();
 });
 
-const appearanceDefaults = { theme: "grove", accent: "#365c48" };
+const appearanceDefaults = {
+  theme: "grove",
+  accent: "#365c48",
+  heatmapScheme: "accent",
+  heatmapCustom: ["#c2dec3", "#8bc28e", "#559c5b", "#2d6b36"],
+};
 let appearanceSyncTimer = null;
+function parseHexRgb(hex, fallback = [54, 92, 72]) {
+  const m = String(hex || "").trim().match(/^#([0-9a-f]{6})$/i);
+  if (!m) return fallback;
+  return [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16));
+}
+function rgbToHex([r, g, b]) {
+  return `#${[r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("")}`;
+}
+function mixRgb(a, b, t) {
+  return [
+    a[0] * (1 - t) + b[0] * t,
+    a[1] * (1 - t) + b[1] * t,
+    a[2] * (1 - t) + b[2] * t,
+  ];
+}
+function relLuminance([r, g, b]) {
+  const lin = [r, g, b].map((c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+}
+function contrastRatio(rgbA, rgbB) {
+  const l1 = relLuminance(rgbA);
+  const l2 = relLuminance(rgbB);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+function pickReadableAccentText(accentRgb, surfaceRgb, inkRgb) {
+  if (contrastRatio(accentRgb, surfaceRgb) >= 4.2) return rgbToHex(accentRgb);
+  for (let step = 1; step <= 10; step += 1) {
+    const candidate = mixRgb(accentRgb, inkRgb, step / 10);
+    if (contrastRatio(candidate, surfaceRgb) >= 4.5) return rgbToHex(candidate);
+  }
+  return rgbToHex(inkRgb);
+}
+function resolveHeatmapLevels(settings) {
+  const isDark = DARK_THEMES.has(settings.theme);
+  const scheme = settings.heatmapScheme || "accent";
+  if (scheme === "custom" && Array.isArray(settings.heatmapCustom) && settings.heatmapCustom.length === 4) {
+    return settings.heatmapCustom;
+  }
+  if (scheme === "monochrome") {
+    return isDark ? HEATMAP_SCHEMES.monochromeDark : HEATMAP_SCHEMES.monochrome;
+  }
+  if (HEATMAP_SCHEMES[scheme]) {
+    return HEATMAP_SCHEMES[scheme];
+  }
+  const surf = parseHexRgb((THEME_SURFACES[settings.theme] || THEME_SURFACES.grove).surface);
+  const acc = parseHexRgb(settings.accent);
+  return [
+    rgbToHex(mixRgb(surf, acc, 0.24)),
+    rgbToHex(mixRgb(surf, acc, 0.46)),
+    rgbToHex(mixRgb(surf, acc, 0.72)),
+    rgbToHex(acc),
+  ];
+}
 function readAppearance() {
-  try { return { ...appearanceDefaults, ...JSON.parse(localStorage.getItem("habitmap-appearance") || "{}") }; }
-  catch { return { ...appearanceDefaults }; }
+  try {
+    const parsed = JSON.parse(localStorage.getItem("habitmap-appearance") || "{}");
+    const custom = Array.isArray(parsed.heatmapCustom) && parsed.heatmapCustom.length === 4
+      ? parsed.heatmapCustom
+      : [...appearanceDefaults.heatmapCustom];
+    return { ...appearanceDefaults, ...parsed, heatmapCustom: custom };
+  } catch {
+    return { ...appearanceDefaults, heatmapCustom: [...appearanceDefaults.heatmapCustom] };
+  }
 }
 function syncAppearanceToHost(settings, immediate = false) {
   clearTimeout(appearanceSyncTimer);
@@ -1457,29 +1551,55 @@ function syncAppearanceToHost(settings, immediate = false) {
   else appearanceSyncTimer = setTimeout(send, 50);
 }
 function applyAppearance(settings = readAppearance()) {
-  const rgb = settings.accent.match(/^#([0-9a-f]{6})$/i)?.[1] || "365c48";
-  const channels = [0, 2, 4].map((i) => parseInt(rgb.slice(i, i + 2), 16));
-  const accentInk = channels[0] * 0.299 + channels[1] * 0.587 + channels[2] * 0.114 > 160 ? "#1c211d" : "#ffffff";
+  const accentRgb = parseHexRgb(settings.accent);
+  const paletteInfo = THEME_SURFACES[settings.theme] || THEME_SURFACES.grove;
+  const surfaceRgb = parseHexRgb(paletteInfo.surface);
+  const inkRgb = parseHexRgb(paletteInfo.ink);
+  const accentInk = relLuminance(accentRgb) > 0.36 ? "#171a18" : "#ffffff";
+  const accentText = pickReadableAccentText(accentRgb, surfaceRgb, inkRgb);
+  const levels = resolveHeatmapLevels(settings);
+
   document.documentElement.dataset.theme = settings.theme;
   document.documentElement.dataset.mode = DARK_THEMES.has(settings.theme) ? "dark" : "light";
   document.documentElement.style.setProperty("--accent", settings.accent);
   document.documentElement.style.setProperty("--accent-ink", accentInk);
-  document.documentElement.style.setProperty("--accent-soft", `color-mix(in srgb, ${settings.accent} 14%, transparent)`);
+  document.documentElement.style.setProperty("--accent-text", accentText);
+  document.documentElement.style.setProperty("--accent-soft", `color-mix(in srgb, ${settings.accent} 15%, transparent)`);
   document.documentElement.style.setProperty("--green", settings.accent);
-  document.documentElement.style.setProperty("--green-soft", `color-mix(in srgb, ${settings.accent} 14%, transparent)`);
-  document.documentElement.style.setProperty("--lvl-3", `color-mix(in srgb, ${settings.accent} 68%, white)`);
-  document.documentElement.style.setProperty("--lvl-4", settings.accent);
-  document.getElementById("themeSelect").value = settings.theme;
-  document.getElementById("accentColor").value = settings.accent;
+  document.documentElement.style.setProperty("--green-soft", `color-mix(in srgb, ${settings.accent} 15%, transparent)`);
+  document.documentElement.style.setProperty("--lvl-1", levels[0]);
+  document.documentElement.style.setProperty("--lvl-2", levels[1]);
+  document.documentElement.style.setProperty("--lvl-3", levels[2]);
+  document.documentElement.style.setProperty("--lvl-4", levels[3]);
+
+  const themeEl = document.getElementById("themeSelect");
+  const accentEl = document.getElementById("accentColor");
+  const schemeEl = document.getElementById("heatmapSchemeSelect");
+  const customWrap = document.getElementById("customHeatmapWrap");
+  if (themeEl) themeEl.value = settings.theme;
+  if (accentEl) accentEl.value = settings.accent;
+  if (schemeEl) schemeEl.value = settings.heatmapScheme || "accent";
+  if (customWrap) customWrap.hidden = (settings.heatmapScheme || "accent") !== "custom";
+  ["hmCustom1", "hmCustom2", "hmCustom3", "hmCustom4"].forEach((id, idx) => {
+    const input = document.getElementById(id);
+    if (input) input.value = (settings.heatmapCustom && settings.heatmapCustom[idx]) || levels[idx];
+  });
 }
 function saveAppearance(immediate = true) {
+  const scheme = document.getElementById("heatmapSchemeSelect")?.value || "accent";
+  const customStops = ["hmCustom1", "hmCustom2", "hmCustom3", "hmCustom4"].map(
+    (id, idx) => document.getElementById(id)?.value || appearanceDefaults.heatmapCustom[idx]
+  );
   const settings = {
     theme: document.getElementById("themeSelect").value,
     accent: document.getElementById("accentColor").value,
+    heatmapScheme: scheme,
+    heatmapCustom: customStops,
   };
   localStorage.setItem("habitmap-appearance", JSON.stringify(settings));
   applyAppearance(settings);
   syncAppearanceToHost(settings, immediate);
+  requestAnimationFrame(positionSettingsPopover);
 }
 const initialAppearance = readAppearance();
 applyAppearance(initialAppearance);
@@ -1493,6 +1613,23 @@ document.getElementById("themeSelect").addEventListener("change", (e) => {
 });
 document.getElementById("accentColor").addEventListener("input", () => saveAppearance(false));
 document.getElementById("accentColor").addEventListener("change", () => saveAppearance(true));
+document.getElementById("heatmapSchemeSelect")?.addEventListener("change", (e) => {
+  if (e.target.value === "custom") {
+    const current = readAppearance();
+    if (current.heatmapScheme !== "custom") {
+      const activeLevels = resolveHeatmapLevels(current);
+      ["hmCustom1", "hmCustom2", "hmCustom3", "hmCustom4"].forEach((id, idx) => {
+        const input = document.getElementById(id);
+        if (input) input.value = activeLevels[idx];
+      });
+    }
+  }
+  saveAppearance(true);
+});
+["hmCustom1", "hmCustom2", "hmCustom3", "hmCustom4"].forEach((id) => {
+  document.getElementById(id)?.addEventListener("input", () => saveAppearance(false));
+  document.getElementById(id)?.addEventListener("change", () => saveAppearance(true));
+});
 const activityHistoryKey = "habitmap-manual-activities";
 function readActivityHistory() {
   let names = [];
