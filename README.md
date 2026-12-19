@@ -26,6 +26,8 @@ The release is not code-signed, so Windows may show a SmartScreen warning (`More
 - Shows a live app timer, dims it when that app is not in focus, and switches to the app currently in focus.
 - Lets you pause app tracking or pause and resume an offline activity such as reading, walking, or sports.
 - Shows your time on a yearly map (sortable by calendar year, dynamically scaled to your totals) and in Insights.
+- Filters the map by logged project using the dropdown beside the year. **All activity** is last, and deleting a project’s final session removes it from the list.
+- Lets you set each project’s map color in **Settings → Project colors**. The all-activity map keeps your usual heatmap palette.
 - Shows every recorded day in **Insights → Session log**, grouped by day dividers with search, inline rename, and per-day cleanup.
 - Includes a minimalist quarterly notebook (`Q1`–`Q4` split into week date ranges) for any day on the map, with one-click Markdown export per note or week.
 - Exports sessions and notebook notes as CSV, JSON, or Markdown to a location you choose.

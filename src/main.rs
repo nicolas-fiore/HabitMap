@@ -14,7 +14,7 @@ use axum::{
     extract::{Query, State},
     http::{HeaderValue, header},
     response::{Html, Response},
-    routing::{get, post, put},
+    routing::{get, post},
 };
 use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -362,6 +362,7 @@ fn api_router(state: AppState) -> Router {
         )
         .route("/api/running-apps", get(running_apps))
         .route("/api/heatmap", get(heatmap))
+        .route("/api/project-color", post(set_project_color))
         .route("/api/breakdown", get(breakdown))
         .route(
             "/api/sessions",
@@ -962,6 +963,65 @@ fn live_streak_and_today(
     (streak, today_active, today_focused)
 }
 
+struct MapProject {
+    key: String,
+    exe: String,
+    name: String,
+    color: String,
+}
+
+fn valid_project_color(color: &str) -> bool {
+    color.len() == 7 && color.starts_with('#') && color[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn logged_map_projects(db: &Connection) -> rusqlite::Result<Vec<MapProject>> {
+    const COLORS: [&str; 10] = [
+        "#4776af", "#926bb5", "#ba873b", "#398578", "#bc617e",
+        "#6574b5", "#6a8943", "#bf704b", "#468a9b", "#986b83",
+    ];
+    let mut stmt = db.prepare(
+        "SELECT MIN(exe_name), MIN(display_name) FROM activity_sessions
+         WHERE active_seconds > 0 GROUP BY exe_name COLLATE NOCASE, display_name COLLATE NOCASE
+         ORDER BY display_name COLLATE NOCASE, exe_name COLLATE NOCASE",
+    )?;
+    let pairs = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut used = HashSet::new();
+    let mut projects = Vec::with_capacity(pairs.len());
+    for (exe, name) in pairs {
+        let key = serde_json::to_string(&[exe.to_lowercase(), name.to_lowercase()]).unwrap_or_default();
+        let hash = key.bytes().fold(2_166_136_261u32, |value, byte| {
+            (value ^ u32::from(byte)).wrapping_mul(16_777_619)
+        });
+        let mut index = hash as usize % COLORS.len();
+        if used.len() < COLORS.len() {
+            while used.contains(&index) { index = (index + 1) % COLORS.len(); }
+        }
+        used.insert(index);
+        let saved = db.query_row(
+            "SELECT value FROM settings WHERE key=?1", [format!("project_color:{key}")],
+            |row| row.get::<_, String>(0),
+        ).optional()?.filter(|color| valid_project_color(color));
+        projects.push(MapProject { key, exe, name, color: saved.unwrap_or_else(|| COLORS[index].to_owned()) });
+    }
+    Ok(projects)
+}
+
+async fn set_project_color(State(state): State<AppState>, Json(body): Json<Value>) -> Json<Value> {
+    let key = body["key"].as_str().unwrap_or_default();
+    let color = body["color"].as_str().unwrap_or_default();
+    let db = state.db.lock().unwrap();
+    if !valid_project_color(color) || !logged_map_projects(&db).unwrap_or_default().iter().any(|p| p.key == key) {
+        return Json(json!({ "ok": false }));
+    }
+    let result = db.execute(
+        "INSERT INTO settings(key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        params![format!("project_color:{key}"), color],
+    );
+    Json(json!({ "ok": result.is_ok() }))
+}
+
 async fn heatmap(State(state): State<AppState>, Query(query): Query<HashMap<String, String>>) -> Json<Value> {
     let requested = query
         .get("days")
@@ -974,6 +1034,9 @@ async fn heatmap(State(state): State<AppState>, Query(query): Query<HashMap<Stri
         .filter(|y| (2000..=2100).contains(y));
     let app_key = query.get("app").map(String::as_str).unwrap_or("all");
     let db = state.db.lock().unwrap();
+    let projects = logged_map_projects(&db).unwrap_or_default();
+    let requested_project = query.get("project").map(String::as_str).unwrap_or("all");
+    let selected_project = projects.iter().find(|project| project.key == requested_project);
     let filter_exe = if app_key == "all" {
         None
     } else {
@@ -999,7 +1062,18 @@ async fn heatmap(State(state): State<AppState>, Query(query): Query<HashMap<Stri
     let end_str = end.format("%Y-%m-%d").to_string();
 
     let mut totals: HashMap<String, (u64, u64)> = HashMap::new();
-    if let Some(exe) = filter_exe.as_ref() {
+    if let Some(project) = selected_project {
+        if let Ok(mut stmt) = db.prepare(
+            "SELECT day, SUM(active_seconds), SUM(focused_seconds) FROM activity_sessions
+             WHERE exe_name=?1 COLLATE NOCASE AND display_name=?2 COLLATE NOCASE GROUP BY day",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![project.exe, project.name], |row| {
+                Ok((row.get::<_, String>(0)?, (row.get::<_, i64>(1)?.max(0) as u64, row.get::<_, i64>(2)?.max(0) as u64)))
+            }) {
+                totals.extend(rows.flatten());
+            }
+        }
+    } else if let Some(exe) = filter_exe.as_ref() {
         let mut stmt = db.prepare(
             "SELECT day, SUM(active_seconds), SUM(focused_seconds)
              FROM daily_app_stats WHERE day>=?1 AND day<=?2 AND exe_name=?3 GROUP BY day",
@@ -1062,15 +1136,28 @@ async fn heatmap(State(state): State<AppState>, Query(query): Query<HashMap<Stri
         }
         days.push(json!({
             "day": key,
-            "weekday": date.weekday().num_days_from_sunday(),
+            "weekday": date.weekday().num_days_from_monday(),
             "active_seconds": active,
             "focused_seconds": focused
         }));
     }
 
-    let (current_streak, today_active_seconds, today_focused_seconds) =
-        live_streak_and_today(&db, filter_exe.as_deref(), today);
+    let (current_streak, today_active_seconds, today_focused_seconds) = if selected_project.is_some() {
+        let (active, focused) = totals.get(&today.to_string()).copied().unwrap_or_default();
+        let mut cursor = if active > 0 { today } else { today - ChronoDuration::days(1) };
+        let mut streak = 0;
+        while totals.get(&cursor.to_string()).is_some_and(|value| value.0 > 0) {
+            streak += 1;
+            cursor -= ChronoDuration::days(1);
+        }
+        (streak, active, focused)
+    } else {
+        live_streak_and_today(&db, filter_exe.as_deref(), today)
+    };
     let years = available_years(&db, today.year());
+    let project_list = projects.iter().map(|project| json!({
+        "key": project.key, "exe_name": project.exe, "name": project.name, "color": project.color
+    })).collect::<Vec<_>>();
 
     Json(json!({
         "days": days,
@@ -1084,7 +1171,9 @@ async fn heatmap(State(state): State<AppState>, Query(query): Query<HashMap<Stri
         "available_years": years,
         "today_active_seconds": today_active_seconds,
         "today_focused_seconds": today_focused_seconds,
-        "note_days": note_days
+        "note_days": note_days,
+        "projects": project_list,
+        "selected_project": selected_project.map(|project| project.key.as_str()).unwrap_or("all")
     }))
 }
 

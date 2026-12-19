@@ -63,6 +63,7 @@ const state = {
   insightsDays: 7,
   insightsYear: "",
   heatmapApp: "all",
+  mapProjects: [],
   heatmapYear: String(new Date().getFullYear()),
   availableYears: [new Date().getFullYear()],
   noteDays: new Set(),
@@ -373,11 +374,15 @@ async function loadTrackedApps(force = false) {
     for (const app of state.trackedApps) {
       const key = app.rule_key || app.exe_name;
       const item = document.createElement("button");
-      item.className = `sidebar-tracker${state.heatmapApp === key ? " active" : ""}`;
+      const project = findMapProject(app.exe_name, app.display_name);
+      item.className = `sidebar-tracker${project?.key === state.heatmapApp ? " active" : ""}`;
+      item.dataset.exe = app.exe_name;
+      item.dataset.name = app.display_name;
       item.innerHTML = `<span class="color-dot" style="background:${app.color}"></span><span>${escapeHtml(app.display_name)}</span>`;
       item.title = `Show ${app.display_name} on the map`;
       item.addEventListener("click", async () => {
-        state.heatmapApp = key;
+        const logged = findMapProject(app.exe_name, app.display_name);
+        state.heatmapApp = logged?.key || "all";
         switchTab("overview");
         await Promise.all([loadTrackedApps(), loadHeatmap()]);
       });
@@ -387,29 +392,6 @@ async function loadTrackedApps(force = false) {
   state.todayByRule = {};
   for (const item of todayB.items || []) {
     state.todayByRule[item.rule_key || item.exe_name] = item.active_seconds || 0;
-  }
-
-  const chipBar = document.getElementById("heatmapAppChips");
-  chipBar.innerHTML = "";
-  const allBtn = document.createElement("button");
-  allBtn.className = `filter-chip${state.heatmapApp === "all" ? " active" : ""}`;
-  allBtn.textContent = "All";
-  allBtn.addEventListener("click", async () => {
-    state.heatmapApp = "all";
-    await Promise.all([loadTrackedApps(), loadHeatmap()]);
-  });
-  chipBar.appendChild(allBtn);
-
-  for (const app of state.trackedApps) {
-    const key = app.rule_key || app.exe_name;
-    const chip = document.createElement("button");
-    chip.className = `filter-chip${state.heatmapApp === key ? " active" : ""}`;
-    chip.innerHTML = `<span class="color-dot" style="background:${app.color}"></span>${escapeHtml(app.display_name)}`;
-    chip.addEventListener("click", async () => {
-      state.heatmapApp = key;
-      await Promise.all([loadTrackedApps(), loadHeatmap()]);
-    });
-    chipBar.appendChild(chip);
   }
 
   const trackedWholeExes = new Set(
@@ -497,7 +479,6 @@ async function loadTrackedApps(force = false) {
     });
     row.querySelector(".remove-btn").addEventListener("click", async () => {
       await api(`/api/tracked-apps?rule_key=${encodeURIComponent(key)}`, { method: "DELETE" });
-      if (state.heatmapApp === key) state.heatmapApp = "all";
       await refreshAll();
     });
     container.appendChild(row);
@@ -565,22 +546,83 @@ async function loadRunningApps() {
   renderRunningApps();
 }
 
+function findMapProject(exe, name) {
+  return state.mapProjects.find((project) =>
+    project.exe_name.toLowerCase() === String(exe).toLowerCase() &&
+    project.name.toLowerCase() === String(name).toLowerCase());
+}
+
+let projectMenuSignature = "";
+let heatmapRequest = 0;
+function renderMapProjects(data) {
+  state.mapProjects = data.projects || [];
+  state.heatmapApp = data.selected_project || "all";
+  const project = state.mapProjects.find((item) => item.key === state.heatmapApp);
+  const select = document.getElementById("heatmapProjectSelect");
+  const colorSelect = document.getElementById("projectColorSelect");
+  const signature = JSON.stringify(state.mapProjects);
+  if (signature !== projectMenuSignature) {
+    projectMenuSignature = signature;
+    const previousColor = colorSelect.value;
+    select.replaceChildren(...state.mapProjects.map((item) => new Option(item.name, item.key)), new Option("All activity", "all"));
+    colorSelect.replaceChildren(new Option(state.mapProjects.length ? "Choose a project" : "No logged projects", ""),
+      ...state.mapProjects.map((item) => new Option(item.name, item.key)));
+    colorSelect.disabled = state.mapProjects.length === 0;
+    if (state.mapProjects.some((item) => item.key === previousColor)) colorSelect.value = previousColor;
+    updateProjectColorInput();
+  }
+  select.value = state.heatmapApp;
+  const section = document.getElementById("mapSection");
+  section.classList.toggle("project-colored", Boolean(project));
+  if (project) section.style.setProperty("--map-color", project.color);
+  else section.style.removeProperty("--map-color");
+  const swatch = document.getElementById("mapProjectSwatch");
+  swatch.style.backgroundColor = project?.color || "transparent";
+  swatch.classList.toggle("all", !project);
+  document.querySelectorAll(".sidebar-tracker").forEach((item) => {
+    item.classList.toggle("active", findMapProject(item.dataset.exe, item.dataset.name)?.key === state.heatmapApp);
+  });
+}
+
+function updateProjectColorInput() {
+  const selected = document.getElementById("projectColorSelect").value;
+  const project = state.mapProjects.find((item) => item.key === selected);
+  const input = document.getElementById("projectColorInput");
+  input.disabled = !project;
+  if (project) input.value = project.color;
+}
+
+document.getElementById("heatmapProjectSelect").addEventListener("change", (event) => {
+  state.heatmapApp = event.target.value;
+  loadHeatmap();
+});
+document.getElementById("projectColorSelect").addEventListener("change", () => {
+  document.getElementById("projectColorStatus").textContent = "";
+  updateProjectColorInput();
+});
+document.getElementById("projectColorInput").addEventListener("change", async (event) => {
+  const key = document.getElementById("projectColorSelect").value;
+  const status = document.getElementById("projectColorStatus");
+  if (!key) return;
+  try {
+    const result = await api("/api/project-color", { method: "POST", body: JSON.stringify({ key, color: event.target.value }) });
+    if (!result.ok) throw new Error("Color was not saved");
+    status.textContent = "Color saved";
+    await loadHeatmap();
+  } catch {
+    status.textContent = "Couldn’t save this color.";
+  }
+});
+
 function syncYearSelectors(years) {
   state.availableYears = years && years.length ? years : [new Date().getFullYear()];
   const mapSelect = document.getElementById("heatmapYearSelect");
   if (mapSelect) {
     const currentVal = state.heatmapYear;
-    mapSelect.innerHTML = "";
-    for (const yr of state.availableYears) {
-      const opt = document.createElement("option");
-      opt.value = String(yr);
-      opt.textContent = String(yr);
-      mapSelect.appendChild(opt);
+    const values = [...state.availableYears.map(String), "rolling"];
+    if ([...mapSelect.options].map((option) => option.value).join(",") !== values.join(",")) {
+      mapSelect.replaceChildren(...state.availableYears.map((yr) => new Option(String(yr), String(yr))), new Option("Last 365 days", "rolling"));
     }
-    const rolling = document.createElement("option");
-    rolling.value = "rolling";
-    rolling.textContent = "Last 365 days";
-    mapSelect.appendChild(rolling);
     const validValues = new Set([...state.availableYears.map(String), "rolling"]);
     if (!validValues.has(currentVal)) state.heatmapYear = String(state.availableYears[0]);
     mapSelect.value = state.heatmapYear;
@@ -626,10 +668,13 @@ function syncNotebookYearSelect() {
 }
 
 async function loadHeatmap() {
+  const request = ++heatmapRequest;
   const yearQuery = state.heatmapYear === "rolling"
     ? "days=365"
     : `year=${encodeURIComponent(state.heatmapYear)}`;
-  const data = await api(`/api/heatmap?${yearQuery}&app=${encodeURIComponent(state.heatmapApp)}`);
+  const data = await api(`/api/heatmap?${yearQuery}&project=${encodeURIComponent(state.heatmapApp)}`);
+  if (request !== heatmapRequest) return;
+  renderMapProjects(data);
   const days = data.days || [];
   if (Array.isArray(data.available_years)) {
     syncYearSelectors(data.available_years);

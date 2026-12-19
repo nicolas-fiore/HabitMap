@@ -94,6 +94,14 @@
                   <input type="color" id="hmCustom4" aria-label="Heatmap level 4 color" value="#2d6b36" />
                 </div>
               </div>
+              <div class="settings-project-colors">
+                <div class="popover-title">Project colors</div>
+                <label class="setting-control">Project
+                  <select id="projectColorSelect" class="clean-input" disabled><option value="">No logged projects</option></select>
+                </label>
+                <label class="setting-control">Color <input id="projectColorInput" type="color" value="#4776af" disabled /></label>
+                <span id="projectColorStatus" class="export-status" aria-live="polite"></span>
+              </div>
               <div class="settings-export">
                 <div class="popover-title">Export activity</div>
                 <p class="popover-sub">Take your sessions with you.</p>
@@ -150,12 +158,14 @@
           </div>
         </section>
 
-        <section class="section-block">
+        <section id="mapSection" class="section-block">
           <div class="section-head">
             <h2>Days on the map</h2>
             <div class="heatmap-controls">
               <select id="heatmapYearSelect" class="clean-input year-select" aria-label="Sort map by year"></select>
-              <div id="heatmapAppChips" class="chip-bar"></div>
+              <label class="map-project-control"><span id="mapProjectSwatch" class="map-project-swatch" aria-hidden="true"></span>
+                <select id="heatmapProjectSelect" class="clean-input" aria-label="Map project"><option value="all">All activity</option></select>
+              </label>
             </div>
           </div>
 
