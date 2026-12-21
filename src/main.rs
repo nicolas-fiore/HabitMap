@@ -70,6 +70,7 @@ struct LiveStatus {
     idle_seconds: u64,
     idle_threshold_seconds: u64,
     session_active_seconds: u64,
+    session_id: Option<i64>,
 }
 
 impl Default for LiveStatus {
@@ -83,6 +84,7 @@ impl Default for LiveStatus {
             idle_seconds: 0,
             idle_threshold_seconds: 60,
             session_active_seconds: 0,
+            session_id: None,
         }
     }
 }
@@ -353,6 +355,7 @@ fn api_router(state: AppState) -> Router {
         .route("/static/favicon.png", get(favicon))
         .route("/api/status", get(status))
         .route("/api/manual-sessions", post(add_manual_session))
+        .route("/api/adjust-app-time", post(adjust_app_time))
         .route(
             "/api/tracked-apps",
             get(tracked_apps)
@@ -638,6 +641,7 @@ fn tracker_tick(state: &AppState, memory: &mut TrackerMemory) {
     let keep_session = match (&memory.current, &matched, paused) {
         (Some(current), Some((_, app)), false) => {
             current.rule_key == app.rule_key && current.day == day
+                && db.query_row("SELECT EXISTS(SELECT 1 FROM activity_sessions WHERE id=?1)", [current.session_id], |row| row.get::<_, bool>(0)).unwrap_or(false)
         }
         _ => false,
     };
@@ -671,16 +675,17 @@ fn tracker_tick(state: &AppState, memory: &mut TrackerMemory) {
             if current.rule_key == app.rule_key {
                 current.window_title = win.title.clone();
                 let active_delta = u64::from(active_match.is_some());
-                current.active_seconds += active_delta;
                 let active_delta = active_delta as i64;
-                let _ = db.execute(
+                let updated = db.query_row(
                     "UPDATE activity_sessions
                      SET ended_at=?1, window_title=?2,
                          active_seconds=active_seconds+?3,
                          focused_seconds=focused_seconds+1
-                     WHERE id=?4",
+                     WHERE id=?4 RETURNING active_seconds",
                     params![timestamp, win.title, active_delta, current.session_id],
+                    |row| row.get::<_, i64>(0),
                 );
+                if let Ok(seconds) = updated { current.active_seconds = seconds.max(0) as u64; }
                 let _ = db.execute(
                     "INSERT INTO daily_app_stats(day, exe_name, active_seconds, focused_seconds)
                      VALUES (?1, ?2, ?3, 1)
@@ -720,6 +725,7 @@ fn tracker_tick(state: &AppState, memory: &mut TrackerMemory) {
             .as_ref()
             .map(|session| session.active_seconds)
             .unwrap_or(0);
+        live.session_id = memory.current.as_ref().map(|session| session.session_id);
     }
 }
 
@@ -737,6 +743,7 @@ async fn status(State(state): State<AppState>) -> Json<Value> {
             "foreground_exe": live.foreground_exe,
             "foreground_display_name": live.foreground_display_name,
             "session_active_seconds": live.session_active_seconds,
+            "session_id": live.session_id,
             "idle_seconds": live.idle_seconds,
             "idle_threshold_seconds": threshold
         },
@@ -1205,6 +1212,9 @@ async fn breakdown(
     let db = state.db.lock().unwrap();
     let today = Local::now().date_naive();
     let day = query.get("day").cloned();
+    let tracked_totals = if day.as_deref() == Some(today.to_string().as_str()) {
+        tracked_day_totals(&db, &today.to_string())
+    } else { HashMap::new() };
     let days = query
         .get("days")
         .and_then(|v| v.parse::<i64>().ok())
@@ -1234,7 +1244,20 @@ async fn breakdown(
             })
         })
         .collect::<Vec<_>>();
-    Json(json!({ "items": items }))
+    Json(json!({ "items": items, "tracked_totals": tracked_totals }))
+}
+
+fn tracked_day_totals(db: &Connection, day: &str) -> HashMap<String, u64> {
+    let mut totals = HashMap::new();
+    for app in query_tracked(db).unwrap_or_default() {
+        let seconds = db.query_row(
+            "SELECT COALESCE(SUM(active_seconds),0) FROM activity_sessions
+             WHERE day=?1 AND exe_name=?2 COLLATE NOCASE AND display_name=?3 COLLATE NOCASE",
+            params![day, app.exe_name, app.display_name], |row| row.get::<_, i64>(0),
+        ).unwrap_or(0);
+        totals.insert(app.rule_key, seconds.max(0) as u64);
+    }
+    totals
 }
 
 fn query_breakdown(db: &Connection, clause: &str, args: Vec<String>) -> Vec<(String, u64, u64)> {
@@ -1741,6 +1764,94 @@ async fn clear_stats(
     let _ = db.execute("DELETE FROM daily_app_stats WHERE day=?1", [day]);
     let _ = db.execute("DELETE FROM activity_sessions WHERE day=?1", [day]);
     Json(json!({ "ok": true }))
+}
+
+fn adjust_tracked_time(
+    db: &mut Connection, app: &TrackedApp, day: &str, session_id: Option<i64>, delta: i64,
+) -> rusqlite::Result<(i64, Option<i64>)> {
+    let tx = db.transaction()?;
+    let sessions = {
+        let mut stmt = tx.prepare(
+            "SELECT id, active_seconds FROM activity_sessions
+             WHERE day=?1 AND exe_name=?2 COLLATE NOCASE AND display_name=?3 COLLATE NOCASE
+               AND (?4 IS NULL OR id=?4) ORDER BY id DESC",
+        )?;
+        stmt.query_map(params![day, app.exe_name, app.display_name, session_id], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+        })?.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    if session_id.is_some() && sessions.is_empty() {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
+    let mut applied = 0i64;
+    if delta > 0 {
+        if let Some((id, _)) = sessions.first() {
+            tx.execute("UPDATE activity_sessions SET active_seconds=active_seconds+?1, focused_seconds=focused_seconds+?1 WHERE id=?2", params![delta, id])?;
+        } else {
+            let now = Local::now().to_rfc3339();
+            tx.execute(
+                "INSERT INTO activity_sessions (exe_name, display_name, window_title, started_at, ended_at, day, active_seconds, focused_seconds)
+                 VALUES (?1, ?2, 'Time adjustment', ?3, ?3, ?4, ?5, ?5)",
+                params![app.exe_name, app.display_name, now, day, delta],
+            )?;
+        }
+        applied = delta;
+    } else {
+        let mut remaining = -delta;
+        for (id, active) in sessions {
+            let amount = remaining.min(active.max(0));
+            if amount > 0 {
+                tx.execute("UPDATE activity_sessions SET active_seconds=active_seconds-?1, focused_seconds=MAX(0,focused_seconds-?1) WHERE id=?2", params![amount, id])?;
+                applied -= amount;
+                remaining -= amount;
+            }
+            if remaining == 0 { break; }
+        }
+    }
+    if applied > 0 {
+        tx.execute(
+            "INSERT INTO daily_app_stats(day, exe_name, active_seconds, focused_seconds) VALUES (?1,?2,?3,?3)
+             ON CONFLICT(day,exe_name) DO UPDATE SET active_seconds=active_seconds+excluded.active_seconds,
+             focused_seconds=focused_seconds+excluded.focused_seconds", params![day, app.exe_name, applied],
+        )?;
+    } else if applied < 0 {
+        tx.execute(
+            "UPDATE daily_app_stats SET active_seconds=MAX(0,active_seconds+?1), focused_seconds=MAX(0,focused_seconds+?1)
+             WHERE day=?2 AND exe_name=?3", params![applied, day, app.exe_name],
+        )?;
+    }
+    let total = tx.query_row(
+        "SELECT COALESCE(SUM(active_seconds),0) FROM activity_sessions WHERE day=?1 AND exe_name=?2 COLLATE NOCASE AND display_name=?3 COLLATE NOCASE",
+        params![day, app.exe_name, app.display_name], |row| row.get::<_, i64>(0),
+    )?;
+    let session_seconds = if let Some(id) = session_id {
+        Some(tx.query_row("SELECT active_seconds FROM activity_sessions WHERE id=?1", [id], |row| row.get::<_, i64>(0))?)
+    } else { None };
+    tx.commit()?;
+    Ok((total.max(0), session_seconds))
+}
+
+async fn adjust_app_time(State(state): State<AppState>, Json(body): Json<Value>) -> Json<Value> {
+    let key = body["rule_key"].as_str().unwrap_or_default();
+    let delta = body["delta"].as_i64().unwrap_or(0);
+    let session_id = body["session_id"].as_i64();
+    if !matches!(delta, -10 | 10) { return Json(json!({ "ok": false })); }
+    let mut db = state.db.lock().unwrap();
+    let Some(app) = query_tracked(&db).unwrap_or_default().into_iter().find(|app| app.rule_key == key) else {
+        return Json(json!({ "ok": false }));
+    };
+    let day = Local::now().date_naive().to_string();
+    match adjust_tracked_time(&mut db, &app, &day, session_id, delta) {
+        Ok((total, seconds)) => {
+            if let (Some(id), Some(seconds)) = (session_id, seconds) {
+                if let Ok(mut live) = state.live.lock() {
+                    if live.session_id == Some(id) { live.session_active_seconds = seconds.max(0) as u64; }
+                }
+            }
+            Json(json!({ "ok": true, "day_seconds": total, "session_seconds": seconds }))
+        }
+        Err(_) => Json(json!({ "ok": false })),
+    }
 }
 
 async fn add_manual_session(State(state): State<AppState>, Json(body): Json<Value>) -> Json<Value> {

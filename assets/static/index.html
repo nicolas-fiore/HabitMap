@@ -213,8 +213,13 @@
               <button id="addSelectedApp" class="primary-btn" type="button">Add to map</button>
               <button id="refreshRunningBtn" class="sb-btn" type="button" title="Refresh open apps">↻</button>
             </div>
-            <div id="appTimerCard" class="activity-timer-card app-session-timer" role="status" hidden>
+            <div id="appTimerCard" class="activity-timer-card app-session-timer" hidden>
               <div class="activity-timer-copy"><span id="appTimerKicker" class="timer-kicker">NOT IN FOCUS</span><strong id="appTimerLarge">00:00:00</strong><span id="appTimerName">App</span><span id="appTimerNote" class="timer-note">Today’s tracked time</span></div>
+              <div class="timer-adjust-controls" role="group" aria-label="Adjust app time in seconds">
+                <button type="button" data-app-adjust="-10" title="Subtract 10 seconds" aria-label="Subtract 10 seconds">−10</button>
+                <button type="button" data-app-adjust="10" title="Add 10 seconds" aria-label="Add 10 seconds">+10</button>
+              </div>
+              <span id="appAdjustFeedback" class="timer-adjust-feedback" aria-live="polite"></span>
             </div>
             <div id="trackedAppsList" class="clean-list tracked-apps-strip"></div>
             <details class="tab-rule-details">
@@ -232,6 +237,10 @@
             <div class="section-head"><div><h2>Track a book or an activity</h2></div><span id="manualTimerReadout" class="pill-meta">No session running</span></div>
             <div id="activityTimerCard" class="activity-timer-card" hidden>
               <div class="activity-timer-copy"><span class="timer-kicker">IN YOUR TIME</span><strong id="activityTimerLarge">00:00:00</strong><span id="activityTimerName">Reading</span></div>
+              <div class="timer-adjust-controls" role="group" aria-label="Adjust activity time in seconds">
+                <button type="button" data-manual-adjust="-10" title="Subtract 10 seconds" aria-label="Subtract 10 seconds">−10</button>
+                <button type="button" data-manual-adjust="10" title="Add 10 seconds" aria-label="Add 10 seconds">+10</button>
+              </div>
               <button id="toggleActivityPause" class="activity-pause-btn" type="button">Pause</button>
               <button id="finishActivityButton" class="finish-activity-btn" type="button">Finish activity</button>
             </div>

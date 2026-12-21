@@ -2444,3 +2444,19 @@ html[data-mode="dark"] .live-status.status-paused {
 #mapSection.project-colored .cell.level-3 { background:color-mix(in srgb,var(--map-color) 72%,var(--surface)) !important; }
 #mapSection.project-colored .cell.level-4 { background:var(--map-color) !important; }
 #mapSection.project-colored .cell.selected { outline-color:var(--map-color) !important; }
+
+.activity-timer-card { flex-wrap:wrap; }
+.activity-timer-card .timer-adjust-controls { display:flex; align-items:center; gap:6px; flex:0 0 auto; }
+.timer-adjust-controls button {
+  min-width:48px; min-height:38px; padding:6px 10px; border:1px solid var(--accent);
+  border-radius:7px; background:var(--surface); color:var(--ink); font:700 .95rem/1 "Segoe UI",sans-serif;
+  font-variant-numeric:tabular-nums; cursor:pointer;
+}
+.timer-adjust-controls button:hover:not(:disabled), .timer-adjust-controls button:focus-visible {
+  background:var(--accent-soft); outline:2px solid var(--accent); outline-offset:2px;
+}
+.timer-adjust-controls button:disabled { opacity:.4; cursor:not-allowed; }
+.timer-adjust-feedback:empty { display:none; }
+.timer-adjust-feedback { color:var(--muted); font-size:.75rem; }
+html[data-theme] .app-session-timer.is-inactive { opacity:1; filter:none; }
+html[data-theme] .app-session-timer.is-inactive .activity-timer-copy { opacity:.65; }

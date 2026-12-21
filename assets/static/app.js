@@ -94,6 +94,9 @@ const state = {
   searchQuery: "",
 };
 
+let displayedAppTimer = null;
+let appAdjustPending = false;
+
 function shiftDay(dayStr, deltaDays) {
   const [y, m, d] = dayStr.split("-").map(Number);
   const dt = new Date(y, (m || 1) - 1, (d || 1) + deltaDays);
@@ -308,7 +311,7 @@ function paintAppSessionTimer(live = state.live) {
   if (!card) return;
   const apps = state.trackedApps || [];
   card.hidden = apps.length === 0;
-  if (!apps.length) return;
+  if (!apps.length) { displayedAppTimer = null; return; }
 
   const foregroundApp = live?.foreground_exe
     ? apps.find((app) => app.enabled
@@ -322,6 +325,10 @@ function paintAppSessionTimer(live = state.live) {
   const key = selected.rule_key || selected.exe_name;
   const todaySeconds = Number(state.todayByRule?.[key] || 0);
   const seconds = isFocused ? Number(live.session_active_seconds || 0) : todaySeconds;
+  displayedAppTimer = { key, sessionId: isFocused ? live.session_id : null, seconds };
+  document.querySelectorAll("[data-app-adjust]").forEach((button) => {
+    button.disabled = appAdjustPending || (Number(button.dataset.appAdjust) < 0 && seconds <= 0);
+  });
 
   let kicker = "NOT IN FOCUS";
   let note = "Today’s tracked time · switches to the app in focus.";
@@ -357,6 +364,34 @@ async function addTrackedApp(exeName, displayName, titleFilter = "") {
   await refreshAll();
 }
 
+document.querySelectorAll("[data-app-adjust]").forEach((button) => {
+  button.addEventListener("click", async () => {
+    if (!displayedAppTimer || appAdjustPending) return;
+    const timer = { ...displayedAppTimer };
+    const feedback = document.getElementById("appAdjustFeedback");
+    appAdjustPending = true;
+    feedback.textContent = "";
+    paintAppSessionTimer(state.live);
+    try {
+      const result = await api("/api/adjust-app-time", {
+        method: "POST",
+        body: JSON.stringify({ rule_key: timer.key, session_id: timer.sessionId ?? null, delta: Number(button.dataset.appAdjust) }),
+      });
+      if (!result.ok) throw new Error("Could not adjust time");
+      state.todayByRule[timer.key] = result.day_seconds;
+      if (timer.sessionId != null && state.live?.session_id === timer.sessionId) {
+        state.live.session_active_seconds = result.session_seconds;
+      }
+      await Promise.all([loadHeatmap(), loadBreakdown()]);
+    } catch {
+      feedback.textContent = "Couldn’t adjust time. Try again.";
+    } finally {
+      appAdjustPending = false;
+      paintAppSessionTimer(state.live);
+    }
+  });
+});
+
 async function loadTrackedApps(force = false) {
   const todayStr = localTodayStr();
   const [data, todayB] = await Promise.all([
@@ -389,10 +424,7 @@ async function loadTrackedApps(force = false) {
       sidebarTrackers.appendChild(item);
     }
   }
-  state.todayByRule = {};
-  for (const item of todayB.items || []) {
-    state.todayByRule[item.rule_key || item.exe_name] = item.active_seconds || 0;
-  }
+  state.todayByRule = todayB.tracked_totals || {};
 
   const trackedWholeExes = new Set(
     state.trackedApps.filter((a) => !a.title_filter).map((a) => a.exe_name)
@@ -828,10 +860,7 @@ async function loadBreakdown() {
 
   const topToday = (todayB.items || [])[0];
   document.getElementById("statTopApp").textContent = topToday ? topToday.display_name : "—";
-  state.todayByRule = {};
-  for (const item of todayB.items || []) {
-    state.todayByRule[item.rule_key || item.exe_name] = item.active_seconds || 0;
-  }
+  state.todayByRule = todayB.tracked_totals || {};
   paintAppSessionTimer(state.live);
 
   const bList = document.getElementById("breakdownList");
@@ -2111,6 +2140,9 @@ function paintOfflineTimer() {
   if (!offlineActivity) return;
   const elapsedMs = offlineActivity.elapsedMs + (offlineActivity.paused ? 0 : Date.now() - offlineActivity.startedAt);
   const elapsed = Math.floor(elapsedMs / 1000);
+  document.querySelectorAll("[data-manual-adjust]").forEach((button) => {
+    button.disabled = Number(button.dataset.manualAdjust) < 0 ? elapsed <= 0 : elapsed >= 86400;
+  });
   activityReadout.textContent = `${offlineActivity.name} · ${offlineActivity.paused ? "Paused · " : ""}${fmtDuration(elapsed)}`;
   document.getElementById("activityTimerLarge").textContent = fmtClock(elapsed);
   document.getElementById("activityTimerName").textContent = offlineActivity.name;
@@ -2119,6 +2151,16 @@ function paintOfflineTimer() {
   pauseButton.setAttribute("aria-pressed", String(offlineActivity.paused));
   pauseButton.classList.toggle("is-paused", offlineActivity.paused);
 }
+document.querySelectorAll("[data-manual-adjust]").forEach((button) => {
+  button.addEventListener("click", () => {
+    if (!offlineActivity || document.getElementById("finishActivityButton").disabled) return;
+    const now = Date.now();
+    const elapsed = offlineActivity.elapsedMs + (offlineActivity.paused ? 0 : now - offlineActivity.startedAt);
+    offlineActivity.elapsedMs = Math.max(0, Math.min(86400000, elapsed + Number(button.dataset.manualAdjust) * 1000));
+    offlineActivity.startedAt = now;
+    paintOfflineTimer();
+  });
+});
 activityForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   if (!offlineActivity) {
@@ -2152,13 +2194,16 @@ document.getElementById("toggleActivityPause").addEventListener("click", () => {
 document.getElementById("finishActivityButton").addEventListener("click", async () => {
   if (!offlineActivity) return;
   const elapsedMs = offlineActivity.elapsedMs + (offlineActivity.paused ? 0 : Date.now() - offlineActivity.startedAt);
-  const seconds = Math.max(1, Math.floor(elapsedMs / 1000));
+  const seconds = Math.max(0, Math.floor(elapsedMs / 1000));
   const name = offlineActivity.name;
   const finishButton = document.getElementById("finishActivityButton");
   finishButton.disabled = true;
   finishButton.textContent = "Saving…";
   try {
-    await api("/api/manual-sessions", { method: "POST", body: JSON.stringify({ name, seconds }) });
+    if (seconds > 0) {
+      const result = await api("/api/manual-sessions", { method: "POST", body: JSON.stringify({ name, seconds }) });
+      if (!result.ok) throw new Error("Could not save activity");
+    }
   } catch (error) {
     finishButton.disabled = false;
     finishButton.textContent = "Finish activity";
@@ -2175,7 +2220,7 @@ document.getElementById("finishActivityButton").addEventListener("click", async 
   finishButton.disabled = false;
   finishButton.textContent = "Finish activity";
   renderActivityHistory();
-  activityReadout.textContent = `${name} logged`;
+  activityReadout.textContent = seconds > 0 ? `${name} logged` : `${name} finished without logging time`;
   await Promise.all([loadHeatmap(), loadBreakdown()]);
   if (state.activeTab === "insights") await loadInsights();
 });
