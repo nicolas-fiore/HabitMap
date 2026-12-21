@@ -1252,7 +1252,8 @@ fn tracked_day_totals(db: &Connection, day: &str) -> HashMap<String, u64> {
     for app in query_tracked(db).unwrap_or_default() {
         let seconds = db.query_row(
             "SELECT COALESCE(SUM(active_seconds),0) FROM activity_sessions
-             WHERE day=?1 AND exe_name=?2 COLLATE NOCASE AND display_name=?3 COLLATE NOCASE",
+             WHERE day=?1 AND exe_name=?2 COLLATE NOCASE AND
+               (display_name=?3 COLLATE NOCASE OR (SELECT COUNT(*) FROM tracked_apps WHERE exe_name=?2 COLLATE NOCASE)=1)",
             params![day, app.exe_name, app.display_name], |row| row.get::<_, i64>(0),
         ).unwrap_or(0);
         totals.insert(app.rule_key, seconds.max(0) as u64);
@@ -1773,7 +1774,8 @@ fn adjust_tracked_time(
     let sessions = {
         let mut stmt = tx.prepare(
             "SELECT id, active_seconds FROM activity_sessions
-             WHERE day=?1 AND exe_name=?2 COLLATE NOCASE AND display_name=?3 COLLATE NOCASE
+             WHERE day=?1 AND exe_name=?2 COLLATE NOCASE AND
+               (display_name=?3 COLLATE NOCASE OR (SELECT COUNT(*) FROM tracked_apps WHERE exe_name=?2 COLLATE NOCASE)=1)
                AND (?4 IS NULL OR id=?4) ORDER BY id DESC",
         )?;
         stmt.query_map(params![day, app.exe_name, app.display_name, session_id], |row| {
@@ -1821,7 +1823,8 @@ fn adjust_tracked_time(
         )?;
     }
     let total = tx.query_row(
-        "SELECT COALESCE(SUM(active_seconds),0) FROM activity_sessions WHERE day=?1 AND exe_name=?2 COLLATE NOCASE AND display_name=?3 COLLATE NOCASE",
+        "SELECT COALESCE(SUM(active_seconds),0) FROM activity_sessions WHERE day=?1 AND exe_name=?2 COLLATE NOCASE AND
+         (display_name=?3 COLLATE NOCASE OR (SELECT COUNT(*) FROM tracked_apps WHERE exe_name=?2 COLLATE NOCASE)=1)",
         params![day, app.exe_name, app.display_name], |row| row.get::<_, i64>(0),
     )?;
     let session_seconds = if let Some(id) = session_id {
