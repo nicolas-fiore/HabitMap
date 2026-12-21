@@ -2438,8 +2438,6 @@ html[data-mode="dark"] .live-status.status-paused {
 
 .map-project-control { display:flex; align-items:center; gap:7px; }
 .map-project-control select { width:auto; min-width:145px; max-width:230px; }
-.map-project-swatch { width:11px; height:11px; flex:0 0 11px; border-radius:50%; border:1px solid var(--hairline); }
-.map-project-swatch.all { background:var(--accent-soft) !important; border-color:var(--accent); }
 .settings-project-colors { border-top:1px solid var(--hairline); margin-top:12px; padding-top:12px; }
 #mapSection.project-colored .cell.level-1 { background:color-mix(in srgb,var(--map-color) 24%,var(--surface)) !important; }
 #mapSection.project-colored .cell.level-2 { background:color-mix(in srgb,var(--map-color) 46%,var(--surface)) !important; }

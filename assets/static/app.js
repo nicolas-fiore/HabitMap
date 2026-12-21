@@ -576,9 +576,6 @@ function renderMapProjects(data) {
   section.classList.toggle("project-colored", Boolean(project));
   if (project) section.style.setProperty("--map-color", project.color);
   else section.style.removeProperty("--map-color");
-  const swatch = document.getElementById("mapProjectSwatch");
-  swatch.style.backgroundColor = project?.color || "transparent";
-  swatch.classList.toggle("all", !project);
   document.querySelectorAll(".sidebar-tracker").forEach((item) => {
     item.classList.toggle("active", findMapProject(item.dataset.exe, item.dataset.name)?.key === state.heatmapApp);
   });
