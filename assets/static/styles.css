@@ -1363,6 +1363,7 @@ h2 { font-size: 1.35rem; letter-spacing: -.04em; }
 .activity-timer-card > div { display: grid; gap: 2px; }
 .activity-timer-card strong { font: 600 clamp(2.6rem, 6vw, 4rem)/1 Georgia, serif; font-variant-numeric: tabular-nums; letter-spacing: .025em; color: var(--accent, var(--green)); }
 .activity-timer-card #activityTimerName { color: var(--muted); font-size: .9rem; }
+.activity-timer-card #appTimerName { color: var(--muted); font-size: .9rem; }
 .activity-pause-btn { min-width:94px; padding:11px 16px; border:1px solid var(--hairline); border-radius:9px; background:var(--canvas-bg); color:var(--ink); font:inherit; font-weight:650; cursor:pointer; }
 .activity-pause-btn:hover { border-color:var(--accent); color:var(--accent); }
 .activity-pause-btn.is-paused { border-color:var(--accent); background:var(--accent-soft); }

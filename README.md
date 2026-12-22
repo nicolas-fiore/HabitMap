@@ -24,7 +24,7 @@ The release is not code-signed, so Windows may show a SmartScreen warning (`More
 
 - Tracks time in the apps you add while they are in focus.
 - Shows a live app timer, dims it when that app is not in focus, and switches to the app currently in focus.
-- Lets you pause app tracking or pause and resume an offline activity such as reading, walking, or sports.
+- Gives app and offline activity timers matching **Pause**, **Resume**, and **Finish activity** controls. A finished app stays in your tracker list and can be started again.
 - Adds boxed **−10** and **+10** second controls to both app and activity timers. App adjustments are saved to the log immediately, and activity adjustments are saved when you finish.
 - Shows your time on a yearly map (sortable by calendar year, dynamically scaled to your totals) and in Insights.
 - Filters the map by logged project using the dropdown beside the year. **All activity** is last, and deleting a project’s final session removes it from the list.

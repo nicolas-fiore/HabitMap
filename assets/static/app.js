@@ -96,6 +96,8 @@ const state = {
 
 let displayedAppTimer = null;
 let appAdjustPending = false;
+let appActionPending = false;
+let pinnedAppTimerKey = null;
 
 function shiftDay(dayStr, deltaDays) {
   const [y, m, d] = dayStr.split("-").map(Number);
@@ -309,7 +311,7 @@ async function loadStatus() {
 function paintAppSessionTimer(live = state.live) {
   const card = document.getElementById("appTimerCard");
   if (!card) return;
-  const apps = state.trackedApps || [];
+  const apps = (state.trackedApps || []).filter((app) => !app.finished);
   card.hidden = apps.length === 0;
   if (!apps.length) { displayedAppTimer = null; return; }
 
@@ -318,37 +320,81 @@ function paintAppSessionTimer(live = state.live) {
       && app.exe_name.toLowerCase() === live.foreground_exe.toLowerCase()
       && (!live.foreground_display_name || app.display_name === live.foreground_display_name))
     : null;
-  const isFocused = Boolean(live?.is_active && foregroundApp);
   const enabledApps = apps.filter((app) => app.enabled);
   const choices = enabledApps.length ? enabledApps : apps;
-  const selected = foregroundApp || choices[Math.floor(Date.now() / 8000) % choices.length];
+  // Keep the displayed target steady while its controls are being used.
+  const interacting = card.matches(":hover, :focus-within")
+    ? apps.find((app) => app.rule_key === displayedAppTimer?.key) : null;
+  const pinned = apps.find((app) => app.rule_key === pinnedAppTimerKey && !app.enabled);
+  const selected = interacting || foregroundApp || pinned || choices[Math.floor(Date.now() / 8000) % choices.length];
+  const isFocused = Boolean(live?.is_active && foregroundApp?.rule_key === selected.rule_key);
   const key = selected.rule_key || selected.exe_name;
   const todaySeconds = Number(state.todayByRule?.[key] || 0);
   const seconds = isFocused ? Number(live.session_active_seconds || 0) : todaySeconds;
-  displayedAppTimer = { key, sessionId: isFocused ? live.session_id : null, seconds };
+  displayedAppTimer = { key, sessionId: isFocused ? live.session_id : null, seconds, enabled: selected.enabled };
   document.querySelectorAll("[data-app-adjust]").forEach((button) => {
-    button.disabled = appAdjustPending || (Number(button.dataset.appAdjust) < 0 && seconds <= 0);
+    button.disabled = appAdjustPending || appActionPending || (Number(button.dataset.appAdjust) < 0 && seconds <= 0);
   });
 
   let kicker = "NOT IN FOCUS";
-  let note = "Today’s tracked time · switches to the app in focus.";
-  if (live?.paused) {
-    kicker = foregroundApp ? "PAUSED" : "TRACKING PAUSED";
-    note = "Tracking is paused · today’s time shown.";
-  } else if (live?.status === "idle_focused" && foregroundApp) {
+  if (!selected.enabled) {
+    kicker = "PAUSED";
+  } else if (live?.paused) {
+    kicker = "TRACKING PAUSED";
+  } else if (live?.status === "idle_focused" && foregroundApp?.rule_key === selected.rule_key) {
     kicker = "IDLE IN APP";
-    note = "Timer pauses while you’re idle.";
   } else if (isFocused) {
     kicker = "APP IN FOCUS";
-    note = "Counting time in this app now.";
   }
 
   card.classList.toggle("is-inactive", !isFocused);
   document.getElementById("appTimerKicker").textContent = kicker;
   document.getElementById("appTimerLarge").textContent = fmtClock(seconds);
   document.getElementById("appTimerName").textContent = selected.display_name;
-  document.getElementById("appTimerNote").textContent = note;
+  const pause = document.getElementById("toggleAppPause");
+  pause.textContent = selected.enabled ? "Pause" : "Resume";
+  pause.setAttribute("aria-pressed", String(!selected.enabled));
+  pause.classList.toggle("is-paused", !selected.enabled);
+  pause.disabled = appActionPending || appAdjustPending;
+  document.getElementById("finishAppButton").disabled = appActionPending || appAdjustPending;
 }
+
+async function updateDisplayedAppTimer(change) {
+  if (!displayedAppTimer || appActionPending || appAdjustPending) return;
+  const timer = { ...displayedAppTimer };
+  const feedback = document.getElementById("appAdjustFeedback");
+  const finish = document.getElementById("finishAppButton");
+  appActionPending = true;
+  feedback.textContent = "";
+  if (change.finished) finish.textContent = "Finishing…";
+  paintAppSessionTimer(state.live);
+  try {
+    const result = await api("/api/tracked-apps", {
+      method: "PATCH",
+      body: JSON.stringify({ rule_key: timer.key, ...change }),
+    });
+    if (!result.ok) throw new Error("Could not update app");
+    pinnedAppTimerKey = change.enabled === false ? timer.key : null;
+    const app = state.trackedApps.find((item) => item.rule_key === timer.key);
+    if (app && change.finished) { app.finished = true; app.enabled = false; }
+    if (app && typeof change.enabled === "boolean") { app.enabled = change.enabled; if (change.enabled) app.finished = false; }
+    paintAppSessionTimer(state.live);
+    await Promise.allSettled([refreshAll()]);
+  } catch {
+    feedback.textContent = "Couldn’t update this app. Try again.";
+  } finally {
+    appActionPending = false;
+    finish.textContent = "Finish activity";
+    paintAppSessionTimer(state.live);
+  }
+}
+
+document.getElementById("toggleAppPause").addEventListener("click", () => {
+  if (displayedAppTimer) updateDisplayedAppTimer({ enabled: !displayedAppTimer.enabled });
+});
+document.getElementById("finishAppButton").addEventListener("click", () => {
+  updateDisplayedAppTimer({ finished: true });
+});
 
 async function addTrackedApp(exeName, displayName, titleFilter = "") {
   const color = PALETTE[state.trackedApps.length % PALETTE.length];
@@ -366,7 +412,7 @@ async function addTrackedApp(exeName, displayName, titleFilter = "") {
 
 document.querySelectorAll("[data-app-adjust]").forEach((button) => {
   button.addEventListener("click", async () => {
-    if (!displayedAppTimer || appAdjustPending) return;
+    if (!displayedAppTimer || appAdjustPending || appActionPending) return;
     const timer = { ...displayedAppTimer };
     const feedback = document.getElementById("appAdjustFeedback");
     appAdjustPending = true;
@@ -478,9 +524,9 @@ async function loadTrackedApps(force = false) {
       </div>
       <div class="app-row-right">
         ${isLiveNow ? `<span class="live-tag">Active</span>` : ""}
-        <span class="row-time">${todaySec > 0 ? fmtShortDuration(todaySec) : (app.enabled ? "—" : "Paused")}</span>
+        <span class="row-time">${app.finished ? "Finished" : (todaySec > 0 ? fmtShortDuration(todaySec) : (app.enabled ? "—" : "Paused"))}</span>
         <button class="row-action rename-btn" type="button">Rename</button>
-        <button class="row-action toggle-btn">${app.enabled ? "Pause" : "Resume"}</button>
+        <button class="row-action toggle-btn">${app.finished ? "Start" : (app.enabled ? "Pause" : "Resume")}</button>
         <button class="row-action del remove-btn">Remove</button>
       </div>
     `;

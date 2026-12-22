@@ -97,6 +97,7 @@ struct TrackedApp {
     display_name: String,
     color: String,
     enabled: bool,
+    finished: bool,
 }
 
 #[derive(Clone)]
@@ -452,6 +453,7 @@ fn open_database() -> rusqlite::Result<Connection> {
             display_name TEXT NOT NULL,
             color TEXT NOT NULL DEFAULT '#3d7a52',
             enabled INTEGER NOT NULL DEFAULT 1,
+            finished INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS daily_notes (
@@ -465,12 +467,20 @@ fn open_database() -> rusqlite::Result<Connection> {
         INSERT OR IGNORE INTO settings(key, value) VALUES ('poll_interval_seconds', '1');
         ",
     )?;
+    let has_finished: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('tracked_apps') WHERE name='finished')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_finished {
+        db.execute("ALTER TABLE tracked_apps ADD COLUMN finished INTEGER NOT NULL DEFAULT 0", [])?;
+    }
     Ok(db)
 }
 
 fn query_tracked(db: &Connection) -> rusqlite::Result<Vec<TrackedApp>> {
     let mut stmt = db.prepare(
-        "SELECT rule_key, exe_name, title_filter, display_name, color, enabled
+        "SELECT rule_key, exe_name, title_filter, display_name, color, enabled, finished
          FROM tracked_apps ORDER BY display_name COLLATE NOCASE",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -481,6 +491,7 @@ fn query_tracked(db: &Connection) -> rusqlite::Result<Vec<TrackedApp>> {
             display_name: row.get(3)?,
             color: row.get(4)?,
             enabled: row.get::<_, i64>(5)? != 0,
+            finished: row.get::<_, i64>(6)? != 0,
         })
     })?;
     rows.collect()
@@ -768,7 +779,8 @@ fn tracked_json(app: &TrackedApp) -> Value {
         "title_filter": app.title_filter,
         "display_name": app.display_name,
         "color": app.color,
-        "enabled": app.enabled
+        "enabled": app.enabled,
+        "finished": app.finished
     })
 }
 
@@ -818,8 +830,14 @@ async fn patch_tracked_app(
     let mut changed = false;
     if let Some(enabled) = body["enabled"].as_bool() {
         changed |= db.execute(
-            "UPDATE tracked_apps SET enabled=?1 WHERE rule_key=?2",
+            "UPDATE tracked_apps SET enabled=?1, finished=CASE WHEN ?1=1 THEN 0 ELSE finished END WHERE rule_key=?2",
             params![i64::from(enabled), rule_key],
+        ).unwrap_or(0) > 0;
+    }
+    if let Some(finished) = body["finished"].as_bool() {
+        changed |= db.execute(
+            "UPDATE tracked_apps SET finished=?1, enabled=CASE WHEN ?1=1 THEN 0 ELSE enabled END WHERE rule_key=?2",
+            params![i64::from(finished), rule_key],
         ).unwrap_or(0) > 0;
     }
     if let Some(display_name) = body["display_name"].as_str() {
