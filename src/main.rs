@@ -356,6 +356,7 @@ fn api_router(state: AppState) -> Router {
         .route("/static/favicon.png", get(favicon))
         .route("/api/status", get(status))
         .route("/api/manual-sessions", post(add_manual_session))
+        .route("/api/manual-projects", get(manual_projects))
         .route("/api/adjust-app-time", post(adjust_app_time))
         .route(
             "/api/tracked-apps",
@@ -434,6 +435,7 @@ fn open_database() -> rusqlite::Result<Connection> {
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             exe_name TEXT NOT NULL,
             display_name TEXT NOT NULL,
+            project_name TEXT NOT NULL DEFAULT '',
             window_title TEXT NOT NULL DEFAULT '',
             started_at TEXT NOT NULL,
             ended_at TEXT NOT NULL,
@@ -475,6 +477,19 @@ fn open_database() -> rusqlite::Result<Connection> {
     if !has_finished {
         db.execute("ALTER TABLE tracked_apps ADD COLUMN finished INTEGER NOT NULL DEFAULT 0", [])?;
     }
+    let has_project_name: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('activity_sessions') WHERE name='project_name')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_project_name {
+        db.execute("ALTER TABLE activity_sessions ADD COLUMN project_name TEXT NOT NULL DEFAULT ''", [])?;
+    }
+    db.execute(
+        "UPDATE activity_sessions SET project_name=display_name
+         WHERE project_name='' AND exe_name LIKE 'manual:%'",
+        [],
+    )?;
     Ok(db)
 }
 
@@ -782,6 +797,25 @@ fn tracked_json(app: &TrackedApp) -> Value {
         "enabled": app.enabled,
         "finished": app.finished
     })
+}
+
+async fn manual_projects(State(state): State<AppState>) -> Json<Value> {
+    let db = state.db.lock().unwrap();
+    let projects = db.prepare(
+        "SELECT MAX(project_name), SUM(active_seconds)
+         FROM activity_sessions
+         WHERE project_name != '' AND active_seconds > 0
+         GROUP BY project_name COLLATE NOCASE
+         ORDER BY MAX(ended_at) DESC",
+    ).and_then(|mut stmt| {
+        stmt.query_map([], |row| {
+            Ok(json!({
+                "name": row.get::<_, String>(0)?,
+                "seconds": row.get::<_, i64>(1)?,
+            }))
+        })?.collect::<rusqlite::Result<Vec<_>>>()
+    }).unwrap_or_default();
+    Json(json!({ "projects": projects }))
 }
 
 async fn add_tracked_app(
@@ -1375,8 +1409,9 @@ async fn sessions(
     }
     if let Some(q) = q_lower.as_ref() {
         day_clauses.push(
-            "(INSTR(LOWER(display_name), ?) > 0 OR INSTR(LOWER(window_title), ?) > 0 OR INSTR(LOWER(exe_name), ?) > 0)",
+            "(INSTR(LOWER(display_name), ?) > 0 OR INSTR(LOWER(project_name), ?) > 0 OR INSTR(LOWER(window_title), ?) > 0 OR INSTR(LOWER(exe_name), ?) > 0)",
         );
+        day_params.push(SqlValue::Text(q.clone()));
         day_params.push(SqlValue::Text(q.clone()));
         day_params.push(SqlValue::Text(q.clone()));
         day_params.push(SqlValue::Text(q.clone()));
@@ -1430,14 +1465,15 @@ async fn sessions(
     }
     if let Some(q) = q_lower.as_ref() {
         sess_clauses.push(
-            "(INSTR(LOWER(display_name), ?) > 0 OR INSTR(LOWER(window_title), ?) > 0 OR INSTR(LOWER(exe_name), ?) > 0)",
+            "(INSTR(LOWER(display_name), ?) > 0 OR INSTR(LOWER(project_name), ?) > 0 OR INSTR(LOWER(window_title), ?) > 0 OR INSTR(LOWER(exe_name), ?) > 0)",
         );
+        sess_params.push(SqlValue::Text(q.clone()));
         sess_params.push(SqlValue::Text(q.clone()));
         sess_params.push(SqlValue::Text(q.clone()));
         sess_params.push(SqlValue::Text(q.clone()));
     }
     let sess_sql = format!(
-        "SELECT id, exe_name, display_name, window_title, started_at, ended_at, day, active_seconds, focused_seconds
+        "SELECT id, exe_name, display_name, window_title, started_at, ended_at, day, active_seconds, focused_seconds, project_name
          FROM activity_sessions WHERE {} ORDER BY day DESC, started_at DESC",
         sess_clauses.join(" AND ")
     );
@@ -1456,6 +1492,7 @@ async fn sessions(
                 row.get::<_, String>(6)?,
                 (row.get::<_, i64>(7)? as u64),
                 (row.get::<_, i64>(8)? as u64),
+                row.get::<_, String>(9)?,
             ))
         }) {
             for row in rows.flatten() {
@@ -1475,6 +1512,7 @@ async fn sessions(
                     "day": row.6,
                     "active_seconds": row.7,
                     "focused_seconds": row.8,
+                    "project_name": row.9,
                     "color": summary.map(|app| app.color.clone()).unwrap_or_else(|| "#3d7a52".to_owned())
                 }));
             }
@@ -1526,7 +1564,7 @@ async fn export_activity(
     let db = state.db.lock().unwrap();
     let mut items = Vec::new();
     if let Ok(mut stmt) = db.prepare(
-        "SELECT id, exe_name, display_name, window_title, started_at, ended_at, day, active_seconds, focused_seconds
+        "SELECT id, exe_name, display_name, window_title, started_at, ended_at, day, active_seconds, focused_seconds, project_name
          FROM activity_sessions
          WHERE (?1 IS NULL OR day >= ?1) AND (?2 IS NULL OR day <= ?2)
          ORDER BY started_at ASC",
@@ -1542,6 +1580,7 @@ async fn export_activity(
                 "day": row.get::<_, String>(6)?,
                 "active_seconds": row.get::<_, i64>(7)?,
                 "focused_seconds": row.get::<_, i64>(8)?,
+                "project_name": row.get::<_, String>(9)?,
             }))
         }) {
             items.extend(rows.flatten());
@@ -1877,17 +1916,19 @@ async fn adjust_app_time(State(state): State<AppState>, Json(body): Json<Value>)
 
 async fn add_manual_session(State(state): State<AppState>, Json(body): Json<Value>) -> Json<Value> {
     let name = body["name"].as_str().unwrap_or("").trim();
+    let project_name = body["project_name"].as_str().unwrap_or("").trim();
+    let project_name = if project_name.is_empty() { name } else { project_name };
     let seconds = body["seconds"].as_i64().unwrap_or(0).clamp(1, 86_400);
-    if name.is_empty() {
-        return Json(json!({"ok": false, "error": "Activity name is required"}));
+    if name.is_empty() || name.chars().count() > 80 || project_name.chars().count() > 80 {
+        return Json(json!({"ok": false, "error": "Enter activity and project names up to 80 characters."}));
     }
     let now = Local::now();
     let start = now - ChronoDuration::seconds(seconds);
     let key = format!("manual:{}", name.to_lowercase());
     let db = state.db.lock().unwrap();
     let _ = db.execute(
-        "INSERT INTO activity_sessions (exe_name, display_name, window_title, started_at, ended_at, day, active_seconds, focused_seconds) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
-        params![key, name, "Offline activity", start.to_rfc3339(), now.to_rfc3339(), now.format("%Y-%m-%d").to_string(), seconds],
+        "INSERT INTO activity_sessions (exe_name, display_name, project_name, window_title, started_at, ended_at, day, active_seconds, focused_seconds) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+        params![key, name, project_name, "Offline activity", start.to_rfc3339(), now.to_rfc3339(), now.format("%Y-%m-%d").to_string(), seconds],
     );
     let day = now.format("%Y-%m-%d").to_string();
     let _ = db.execute(

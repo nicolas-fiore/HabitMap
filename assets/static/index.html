@@ -32,6 +32,13 @@
         <div class="sidebar-shelf-label">YOUR TRACKERS</div>
         <div id="sidebarTrackers" class="sidebar-tracker-list"></div>
       </section>
+      <section id="sidebarProjectShelf" class="sidebar-project-shelf" aria-label="Projects" hidden>
+        <div class="sidebar-project-heading">
+          <div class="sidebar-shelf-label">PROJECTS</div>
+          <button id="addSidebarProject" class="sidebar-add-first" type="button">+ Add</button>
+        </div>
+        <div id="sidebarProjects" class="sidebar-tracker-list"></div>
+      </section>
 
       <div class="sidebar-footer">
         <div id="livePill" class="live-status status-starting">
@@ -251,6 +258,29 @@
               <input id="manualActivityName" name="activity_entry_box" type="text" class="clean-input" maxlength="80" placeholder="Name your own activity…" autocomplete="new-password" aria-autocomplete="none" spellcheck="true" required />
               <button id="manualActivityButton" class="primary-btn" type="submit">Start activity</button>
             </form>
+            <details id="manualLogDetails" class="manual-log-details">
+              <summary>Log time manually</summary>
+              <p>Record an activity you’ve already done.</p>
+              <form id="manualLogForm" class="manual-log-form" autocomplete="off">
+                <label class="manual-log-name">Activity
+                  <input id="manualLogName" class="clean-input" type="text" maxlength="80" list="manualActivityChoices" placeholder="Name a project or activity…" autocomplete="off" required />
+                </label>
+                <label class="manual-log-project">Project
+                  <input id="manualLogProject" class="clean-input" type="text" maxlength="80" list="manualProjectChoices" placeholder="Choose or name a project…" autocomplete="off" />
+                </label>
+                <fieldset class="manual-log-duration">
+                  <legend>Time spent</legend>
+                  <label>Hours<input id="manualLogHours" class="clean-input" type="number" min="0" max="24" step="1" value="0" inputmode="numeric" required /></label>
+                  <label>Minutes<input id="manualLogMinutes" class="clean-input" type="number" min="0" max="59" step="1" value="0" inputmode="numeric" required /></label>
+                </fieldset>
+                <div class="manual-log-submit">
+                  <button id="manualLogButton" class="primary-btn" type="submit">Add to today</button>
+                  <span id="manualLogStatus" class="export-status" aria-live="polite"></span>
+                </div>
+              </form>
+              <datalist id="manualActivityChoices"></datalist>
+              <datalist id="manualProjectChoices"></datalist>
+            </details>
           </section>
         </section>
 

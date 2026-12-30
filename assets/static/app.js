@@ -89,6 +89,7 @@ const state = {
   liveExe: null,
   live: null,
   trackedApps: [],
+  manualProjects: [],
   runningApps: [],
   todayByRule: {},
   searchQuery: "",
@@ -440,11 +441,13 @@ document.querySelectorAll("[data-app-adjust]").forEach((button) => {
 
 async function loadTrackedApps(force = false) {
   const todayStr = localTodayStr();
-  const [data, todayB] = await Promise.all([
+  const [data, todayB, projectData] = await Promise.all([
     api("/api/tracked-apps"),
     api(`/api/breakdown?day=${encodeURIComponent(todayStr)}`),
+    api("/api/manual-projects"),
   ]);
   state.trackedApps = data.apps || [];
+  state.manualProjects = projectData.projects || [];
   const sidebarTrackers = document.getElementById("sidebarTrackers");
   const sidebarShelf = document.querySelector(".sidebar-tracker-shelf");
   sidebarTrackers.innerHTML = "";
@@ -471,6 +474,7 @@ async function loadTrackedApps(force = false) {
     }
   }
   state.todayByRule = todayB.tracked_totals || {};
+  renderSidebarProjects();
 
   const trackedWholeExes = new Set(
     state.trackedApps.filter((a) => !a.title_filter).map((a) => a.exe_name)
@@ -563,6 +567,46 @@ async function loadTrackedApps(force = false) {
   });
   paintAppSessionTimer(state.live);
 }
+
+function renderSidebarProjects() {
+  const shelf = document.getElementById("sidebarProjectShelf");
+  const list = document.getElementById("sidebarProjects");
+  if (!shelf || !list) return;
+  const projects = state.manualProjects || [];
+  const choices = document.getElementById("manualProjectChoices");
+  if (choices) {
+    choices.replaceChildren(...projects.map((project) => {
+      const option = document.createElement("option");
+      option.value = project.name;
+      return option;
+    }));
+  }
+  shelf.hidden = false;
+  list.replaceChildren();
+  if (projects.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "sidebar-empty";
+    empty.textContent = "Log time to start a project.";
+    list.appendChild(empty);
+    return;
+  }
+  for (const project of projects) {
+    const item = document.createElement("div");
+    item.className = "sidebar-project-item";
+    item.title = `${project.name} · ${fmtShortDuration(project.seconds)} total`;
+    item.innerHTML = `<span class="color-dot" style="background:var(--accent)"></span><span class="sidebar-project-name">${escapeHtml(project.name)}</span><span class="sidebar-project-time">${fmtShortDuration(project.seconds)}</span>`;
+    list.appendChild(item);
+  }
+}
+
+document.getElementById("addSidebarProject")?.addEventListener("click", () => {
+  switchTab("overview");
+  const details = document.getElementById("manualLogDetails");
+  const name = document.getElementById("manualLogProject");
+  details.open = true;
+  details.scrollIntoView({ behavior: "smooth", block: "center" });
+  window.setTimeout(() => name.focus(), 180);
+});
 
 function renderRunningApps() {
   const trackedWholeExes = new Set(
@@ -1057,6 +1101,8 @@ async function loadSessionsLog({ force = false, append = false } = {}) {
       const endTime = (s.ended_at || "").slice(11, 16);
       const rate = s.focused_seconds > 0 ? Math.round((s.active_seconds / s.focused_seconds) * 100) : 0;
       const swatch = resolveEntryColor(s.exe_name, s.color);
+      const projectLabel = s.project_name && s.project_name.toLocaleLowerCase() !== s.display_name.toLocaleLowerCase()
+        ? `Project · ${s.project_name}` : (s.window_title || "");
       const el = document.createElement("div");
       el.className = "session-row";
       el.innerHTML = `
@@ -1064,7 +1110,7 @@ async function loadSessionsLog({ force = false, append = false } = {}) {
           <span class="color-dot" style="background:${swatch}"></span>
           <span class="session-clock">${startTime}–${endTime}</span>
           <strong class="session-name">${escapeHtml(s.display_name)}</strong>
-          <span class="session-title">${escapeHtml(s.window_title || "")}</span>
+          <span class="session-title">${escapeHtml(projectLabel)}</span>
         </div>
         <div class="session-right">
           <span>${fmtDuration(s.active_seconds)} (${rate}%)</span>
@@ -1897,6 +1943,14 @@ let activityHistory = readActivityHistory();
 function renderActivityHistory() {
   const shelf = document.getElementById("activityPresets");
   shelf.replaceChildren();
+  const choices = document.getElementById("manualActivityChoices");
+  if (choices) {
+    choices.replaceChildren(...activityHistory.map((name) => {
+      const option = document.createElement("option");
+      option.value = name;
+      return option;
+    }));
+  }
   shelf.hidden = activityHistory.length === 0;
   for (const name of activityHistory) {
     const item = document.createElement("span");
@@ -2143,7 +2197,7 @@ document.getElementById("exportActivityBtn").addEventListener("click", async () 
       labelCount = (data.sessions || []).length;
       labelNoun = labelCount === 1 ? "session" : "sessions";
     } else {
-      const columns = ["id", "activity", "exe_name", "title", "started_at", "ended_at", "day", "active_seconds", "focused_seconds"];
+      const columns = ["id", "activity", "project_name", "exe_name", "title", "started_at", "ended_at", "day", "active_seconds", "focused_seconds"];
       const quote = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
       content = [columns.join(","), ...(data.sessions || []).map((row) => columns.map((key) => quote(row[key])).join(","))].join("\r\n");
       mime = "text/csv;charset=utf-8";
@@ -2270,6 +2324,53 @@ document.getElementById("finishActivityButton").addEventListener("click", async 
   await Promise.all([loadHeatmap(), loadBreakdown()]);
   if (state.activeTab === "insights") await loadInsights();
 });
+
+const manualLogForm = document.getElementById("manualLogForm");
+manualLogForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const name = document.getElementById("manualLogName").value.trim();
+  const projectInput = document.getElementById("manualLogProject");
+  const projectName = projectInput.value.trim() || name;
+  const hoursInput = document.getElementById("manualLogHours");
+  const minutesInput = document.getElementById("manualLogMinutes");
+  const status = document.getElementById("manualLogStatus");
+  const button = document.getElementById("manualLogButton");
+  status.textContent = "";
+  status.classList.remove("manual-log-status-error");
+  if (!name || !manualLogForm.reportValidity()) return;
+  const hours = Number(hoursInput.value);
+  const minutes = Number(minutesInput.value);
+  const seconds = (hours * 60 + minutes) * 60;
+  if (!Number.isInteger(hours) || !Number.isInteger(minutes) || seconds < 1 || seconds > 86400) {
+    status.textContent = "Enter a time between 1 minute and 24 hours.";
+    status.classList.add("manual-log-status-error");
+    return;
+  }
+  button.disabled = true;
+  button.textContent = "Adding…";
+  try {
+    const result = await api("/api/manual-sessions", {
+      method: "POST",
+      body: JSON.stringify({ name, project_name: projectName, seconds }),
+    });
+    if (!result.ok) throw new Error(result.error || "Could not add time");
+    try { rememberActivity(name); } catch { /* A saved session should still succeed if browser storage is full. */ }
+    document.getElementById("manualLogName").value = "";
+    hoursInput.value = "0";
+    minutesInput.value = "0";
+    status.textContent = projectName.toLocaleLowerCase() === name.toLocaleLowerCase()
+      ? `Added ${fmtDuration(seconds)} for ${name} today.`
+      : `Added ${fmtDuration(seconds)} of ${name} to ${projectName}.`;
+    try { await refreshAll(); } catch { /* Keep the saved entry confirmed even if a view refresh is delayed. */ }
+  } catch {
+    status.textContent = "Couldn’t add time. Your entry is still here to retry.";
+    status.classList.add("manual-log-status-error");
+  } finally {
+    button.disabled = false;
+    button.textContent = "Add to today";
+  }
+});
+
 function checkDayRollover() {
   const nowToday = localTodayStr();
   if (nowToday === state.lastKnownToday) return false;
